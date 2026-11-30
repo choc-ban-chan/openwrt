@@ -1,0 +1,107 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: usb: Describe MT6990 host controllers and PHY trims
+
+Add MT6990 compatibles for MTU3, xHCI and XS-PHY with their generic
+fallbacks. Each PHY port can reference one factory calibration word
+through NVMEM for its impedance and termination settings.
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/dts/mediatek/mt6990.dtsi#L3414-L3503
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml
++++ b/Documentation/devicetree/bindings/usb/mediatek,mtu3.yaml
+@@ -22,6 +22,7 @@ properties:
+     items:
+       - enum:
+           - mediatek,mt2712-mtu3
++          - mediatek,mt6990-mtu3
+           - mediatek,mt8173-mtu3
+           - mediatek,mt8183-mtu3
+           - mediatek,mt8186-mtu3
+--- a/Documentation/devicetree/bindings/usb/mediatek,mtk-xhci.yaml
++++ b/Documentation/devicetree/bindings/usb/mediatek,mtk-xhci.yaml
+@@ -25,6 +25,7 @@ properties:
+       - enum:
+           - mediatek,mt2701-xhci
+           - mediatek,mt2712-xhci
++          - mediatek,mt6990-xhci
+           - mediatek,mt7622-xhci
+           - mediatek,mt7623-xhci
+           - mediatek,mt7629-xhci
+--- a/Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml
++++ b/Documentation/devicetree/bindings/phy/mediatek,xsphy.yaml
+@@ -40,6 +40,27 @@ description: |
+               ...
+   DIG_GLB & PHYA_GLB are shared by U31 ports.
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: mediatek,mt6990-xsphy
++    then:
++      patternProperties:
++        "^usb-phy@[0-9a-f]+$":
++          properties:
++            mediatek,efuse-intr: false
++            mediatek,efuse-tx-imp: false
++            mediatek,efuse-rx-imp: false
++            mediatek,eye-term: false
++    else:
++      patternProperties:
++        "^usb-phy@[0-9a-f]+$":
++          properties:
++            nvmem-cells: false
++            nvmem-cell-names: false
++
+ properties:
+   $nodename:
+     pattern: "^xs-phy@[0-9a-f]+$"
+@@ -49,6 +70,7 @@ properties:
+       - enum:
+           - mediatek,mt3611-xsphy
+           - mediatek,mt3612-xsphy
++          - mediatek,mt6990-xsphy
+           - mediatek,mt7988-xsphy
+       - const: mediatek,xsphy
+ 
+@@ -92,7 +114,9 @@ patternProperties:
+ 
+       clocks:
+         items:
+-          - description: Reference clock, (HS is 48Mhz, SS/P is 24~27Mhz)
++          - description: |
++              Reference clock. The MT6990 uses 26 MHz for both HS and SS/P.
++              Other SoCs typically use 48 MHz for HS and 24 to 27 MHz for SS/P.
+ 
+       clock-names:
+         items:
+@@ -108,6 +132,15 @@ patternProperties:
+                 - PHY_TYPE_USB2
+                 - PHY_TYPE_USB3
+ 
++      nvmem-cells:
++        maxItems: 1
++        description: |
++          One little-endian 32-bit MT6990 factory calibration word.
++          Its format depends on whether the port is USB2 or USB3.
++
++      nvmem-cell-names:
++        const: calibration
++
+       # The following optional vendor properties are only for debug or HQA test
+       mediatek,eye-src:
+         description:
+@@ -166,6 +199,10 @@ patternProperties:
+                   Index of config segment
+                 enum: [0, 1, 2, 3]
+ 
++    dependencies:
++      nvmem-cells: [nvmem-cell-names]
++      nvmem-cell-names: [nvmem-cells]
++
+     required:
+       - reg
+       - clocks

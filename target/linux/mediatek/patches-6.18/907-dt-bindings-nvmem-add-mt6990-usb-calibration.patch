@@ -1,0 +1,76 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: nvmem: Describe MT6990 firmware USB calibration
+
+Firmware supplies separate trim words for the USB2 and USB3 PHYs.
+Describe their layout in the firmware tag and the two NVMEM cells.
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/dts/mediatek/mt6990.dtsi#L4378-L4401
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- /dev/null
++++ b/Documentation/devicetree/bindings/nvmem/mediatek,mt6990-usb-calibration.yaml
+@@ -0,0 +1,63 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/nvmem/mediatek,mt6990-usb-calibration.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6990 firmware USB calibration data
++
++maintainers:
++  - Mac Lu <mac.lu@mediatek.com>
++
++description: |
++  The atag,devinfo property of /chosen starts with a little-endian 32-bit
++  count of the 32-bit words that follow. The USB2 and USB3 calibration
++  words are little-endian and start at byte offsets 0x288 and 0x28c from
++  the beginning of that payload. The provider exposes them at byte
++  offsets 0 and 4, respectively.
++
++allOf:
++  - $ref: nvmem.yaml#
++
++properties:
++  $nodename:
++    const: usb-calibration
++
++  compatible:
++    const: mediatek,mt6990-usb-calibration
++
++  nvmem-layout:
++    type: object
++    properties:
++      compatible:
++        const: fixed-layout
++    required:
++      - compatible
++
++required:
++  - compatible
++  - nvmem-layout
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    firmware {
++        usb-calibration {
++            compatible = "mediatek,mt6990-usb-calibration";
++
++            nvmem-layout {
++                compatible = "fixed-layout";
++                #address-cells = <1>;
++                #size-cells = <1>;
++
++                usb2-calibration@0 {
++                    reg = <0 4>;
++                };
++
++                usb3-calibration@4 {
++                    reg = <4 4>;
++                };
++            };
++        };
++    };
