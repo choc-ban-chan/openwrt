@@ -1,0 +1,249 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] phy: mediatek: add the MT6990 PCIe PHYs
+
+Use the PHY0 compatible to select root-complex mode and tune its lanes.
+Apply the E2 settings with the PHY power domain on.
+
+The stock bootloader supplies /chosen/atag,chipid. A kexec loader must
+carry the little-endian software revision at byte 16 into the new tree.
+Reject a missing or short record and revisions other than E1 (0) and E2 (1)
+before registering the PHY.
+
+The register sequence follows the MediaTek PCIe PHY driver in the Air
+Terminal 6 GPL sources.
+https://github.com/soralis0912/SBA6D-OSS/tree/c7508cb46a6f
+kernel/src-scrubbed/drivers/phy/mediatek/phy-mtk-pcie.c
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/phy/mediatek/Kconfig
++++ b/drivers/phy/mediatek/Kconfig
+@@ -14,6 +14,18 @@ config PHY_MTK_MT6990_SGMII
+ 	  and holds a reference to the shared XFI PLL. The corresponding
+ 	  PCS controller handles digital link configuration separately.
+ 
++config PHY_MTK_MT6990_PCIE
++	tristate "MediaTek MT6990 PCIe PHY"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on OF && PM_GENERIC_DOMAINS
++	select GENERIC_PHY
++	select MFD_SYSCON
++	help
++	  Support the PCIe root-complex PHYs in the MediaTek MT6990.
++	  Configure the receive lanes when their power domains are on.
++	  Apply the revision-specific lane settings when required.
++	  The PCIe host controller manages the link separately.
++
+ config PHY_MTK_PCIE
+ 	tristate "MediaTek PCIe-PHY Driver"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/phy/mediatek/Makefile
++++ b/drivers/phy/mediatek/Makefile
+@@ -4,6 +4,7 @@
+ #
+ 
+ obj-$(CONFIG_PHY_MTK_DP)		+= phy-mtk-dp.o
++obj-$(CONFIG_PHY_MTK_MT6990_PCIE)	+= phy-mtk-mt6990-pcie.o
+ obj-$(CONFIG_PHY_MTK_MT6990_SGMII)	+= phy-mtk-mt6990-sgmii.o
+ obj-$(CONFIG_PHY_MTK_PCIE)		+= phy-mtk-pcie.o
+ obj-$(CONFIG_PHY_MTK_TPHY)		+= phy-mtk-tphy.o
+--- /dev/null
++++ b/drivers/phy/mediatek/phy-mtk-mt6990-pcie.c
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Jianjun Wang <jianjun.wang@mediatek.com>
++ */
++
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/phy/phy.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/unaligned.h>
++
++#include "phy-mtk-io.h"
++
++#define MT6990_PCIE_PHY_SIZE		0x10000
++#define MT6990_PCIE_PHY_LANES		2
++#define MT6990_PCIE_LANE_STRIDE		0x100
++
++#define MT6990_PCIE_PHY_MODE_REG		0x8d8
++#define MT6990_PCIE_PHY_MODE_RC		BIT(7)
++
++#define MT6990_PCIE_LANE_EYES_OPTION	0xa020
++#define MT6990_PCIE_EYES_OPTION		GENMASK(29, 28)
++#define MT6990_PCIE_LANE_EYES_PATTERN	0xa024
++#define MT6990_PCIE_EYES_PATTERN	GENMASK(15, 0)
++#define MT6990_PCIE_LANE_CDR_SEL		0xa030
++#define MT6990_PCIE_RX_CDR_SEL		GENMASK(1, 0)
++#define MT6990_PCIE_LANE_BWSEL		0x508c
++#define MT6990_PCIE_GEN4_BWSEL		GENMASK(19, 15)
++#define MT6990_PCIE_LANE_FASTP		0x6060
++#define MT6990_PCIE_GEN4_FASTP		GENMASK(15, 12)
++#define MT6990_PCIE_LANE_IRR		0x6078
++#define MT6990_PCIE_GEN3_GAIN		GENMASK(8, 6)
++#define MT6990_PCIE_GEN3_CORNER		GENMASK(23, 21)
++#define MT6990_PCIE_LANE_AEQ		0x60d4
++#define MT6990_PCIE_GEN3_GEN4_AEQ	GENMASK(19, 18)
++
++#define MT6990_CHIPID_SW_VER		16
++#define MT6990_REV_E1			0
++#define MT6990_REV_E2			1
++
++struct mt6990_pcie_phy {
++	void __iomem *sif;
++	struct regmap *scpsys;
++	bool e2;
++};
++
++static int mt6990_pcie_phy_revision(const void *chipid, int len)
++{
++	u32 rev;
++
++	/*
++	 * Use the little-endian layout read by the vendor kernel for atag,chipid.
++	 * The software revision follows size and three hardware fields.
++	 */
++	if (!chipid || len < MT6990_CHIPID_SW_VER + (int)sizeof(u32))
++		return -ENODATA;
++
++	rev = get_unaligned_le32(chipid + MT6990_CHIPID_SW_VER);
++	if (rev != MT6990_REV_E1 && rev != MT6990_REV_E2)
++		return -EINVAL;
++
++	return rev;
++}
++
++static int mt6990_pcie_phy_get_revision(void)
++{
++	const void *chipid;
++	int len = 0;
++
++	chipid = of_get_property(of_chosen, "atag,chipid", &len);
++	return mt6990_pcie_phy_revision(chipid, len);
++}
++
++static int mt6990_pcie_phy_power_on(struct phy *phy)
++{
++	struct mt6990_pcie_phy *pcie_phy = phy_get_drvdata(phy);
++	void __iomem *lane;
++	unsigned int i;
++	int ret;
++
++	if (pcie_phy->e2) {
++		for (i = 0; i < MT6990_PCIE_PHY_LANES; i++) {
++			lane = pcie_phy->sif + i * MT6990_PCIE_LANE_STRIDE;
++			if (pcie_phy->scpsys) {
++				mtk_phy_update_field(lane + MT6990_PCIE_LANE_EYES_OPTION,
++						     MT6990_PCIE_EYES_OPTION, 3);
++				mtk_phy_update_field(lane + MT6990_PCIE_LANE_EYES_PATTERN,
++						     MT6990_PCIE_EYES_PATTERN, 0xa800);
++			} else {
++				mtk_phy_clear_bits(lane + MT6990_PCIE_LANE_CDR_SEL,
++						   MT6990_PCIE_RX_CDR_SEL);
++			}
++		}
++	}
++
++	if (!pcie_phy->scpsys)
++		return 0;
++
++	ret = regmap_set_bits(pcie_phy->scpsys, MT6990_PCIE_PHY_MODE_REG,
++			      MT6990_PCIE_PHY_MODE_RC);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < MT6990_PCIE_PHY_LANES; i++) {
++		lane = pcie_phy->sif + i * MT6990_PCIE_LANE_STRIDE;
++		mtk_phy_update_field(lane + MT6990_PCIE_LANE_BWSEL,
++				     MT6990_PCIE_GEN4_BWSEL, 0x17);
++		mtk_phy_update_field(lane + MT6990_PCIE_LANE_IRR,
++				     MT6990_PCIE_GEN3_GAIN, 1);
++		mtk_phy_update_field(lane + MT6990_PCIE_LANE_IRR,
++				     MT6990_PCIE_GEN3_CORNER, 4);
++		mtk_phy_update_field(lane + MT6990_PCIE_LANE_FASTP,
++				     MT6990_PCIE_GEN4_FASTP, 7);
++		mtk_phy_clear_bits(lane + MT6990_PCIE_LANE_AEQ,
++				   MT6990_PCIE_GEN3_GEN4_AEQ);
++	}
++
++	return 0;
++}
++
++static const struct phy_ops mt6990_pcie_phy_ops = {
++	.power_on = mt6990_pcie_phy_power_on,
++	.owner = THIS_MODULE,
++};
++
++static int mt6990_pcie_phy_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mt6990_pcie_phy *pcie_phy;
++	const char *mode_syscon = device_get_match_data(dev);
++	struct phy_provider *provider;
++	struct resource *res;
++	struct phy *phy;
++	int ret;
++
++	ret = mt6990_pcie_phy_get_revision();
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "cannot determine the MT6990 revision\n");
++
++	pcie_phy = devm_kzalloc(dev, sizeof(*pcie_phy), GFP_KERNEL);
++	if (!pcie_phy)
++		return -ENOMEM;
++	pcie_phy->e2 = ret == MT6990_REV_E2;
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "sif");
++	if (!res || resource_size(res) < MT6990_PCIE_PHY_SIZE)
++		return dev_err_probe(dev, -EINVAL, "invalid PHY register range\n");
++
++	if (mode_syscon) {
++		pcie_phy->scpsys = syscon_regmap_lookup_by_phandle(dev->of_node, mode_syscon);
++		if (IS_ERR(pcie_phy->scpsys))
++			return dev_err_probe(dev, PTR_ERR(pcie_phy->scpsys),
++					     "cannot get the system power controller\n");
++	}
++
++	pcie_phy->sif = devm_ioremap_resource(dev, res);
++	if (IS_ERR(pcie_phy->sif))
++		return PTR_ERR(pcie_phy->sif);
++
++	/* The PHY core keeps the provider powered during its callbacks. */
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	phy = devm_phy_create(dev, dev->of_node, &mt6990_pcie_phy_ops);
++	if (IS_ERR(phy))
++		return dev_err_probe(dev, PTR_ERR(phy), "failed to create the PHY\n");
++
++	phy_set_drvdata(phy, pcie_phy);
++	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
++
++	return PTR_ERR_OR_ZERO(provider);
++}
++
++static const struct of_device_id mt6990_pcie_phy_of_match[] = {
++	{ .compatible = "mediatek,mt6990-pcie-phy" },
++	{ .compatible = "mediatek,mt6990-pcie0-phy", .data = "mediatek,scpsys" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6990_pcie_phy_of_match);
++
++static struct platform_driver mt6990_pcie_phy_driver = {
++	.probe = mt6990_pcie_phy_probe,
++	.driver = {
++		.name = "mt6990-pcie-phy",
++		.of_match_table = mt6990_pcie_phy_of_match,
++	},
++};
++module_platform_driver(mt6990_pcie_phy_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6990 PCIe root-complex PHY driver");
++MODULE_LICENSE("GPL");

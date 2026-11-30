@@ -1,0 +1,84 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: phy: mediatek: describe the MT6990 PCIe PHYs
+
+Each two-lane PHY shares a power domain with its host. Only PHY0 needs the
+system power controller to select root-complex mode.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- /dev/null
++++ b/Documentation/devicetree/bindings/phy/mediatek,mt6990-pcie-phy.yaml
+@@ -0,0 +1,73 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/phy/mediatek,mt6990-pcie-phy.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6990 PCIe PHY
++
++maintainers:
++  - MediaTek SoC mailing list <linux-mediatek@lists.infradead.org>
++
++description:
++  The MT6990 PCIe root complexes use two-lane PHYs with a shared
++  power domain between each PHY and its controller. The first PHY
++  also uses the system power controller for its root-complex mode.
++  The bootloader supplies the silicon revision in /chosen/atag,chipid.
++  The fifth little-endian 32-bit word is 0 for E1 or 1 for E2. A loader
++  that replaces the device tree must carry this revision into the new tree.
++
++properties:
++  compatible:
++    enum:
++      - mediatek,mt6990-pcie-phy
++      - mediatek,mt6990-pcie0-phy
++
++  reg:
++    maxItems: 1
++
++  reg-names:
++    const: sif
++
++  "#phy-cells":
++    const: 0
++
++  power-domains:
++    maxItems: 1
++
++  mediatek,scpsys:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: System power controller register block used by the first PHY.
++
++required:
++  - compatible
++  - reg
++  - reg-names
++  - "#phy-cells"
++  - power-domains
++
++if:
++  properties:
++    compatible:
++      const: mediatek,mt6990-pcie0-phy
++then:
++  required:
++    - mediatek,scpsys
++else:
++  properties:
++    mediatek,scpsys: false
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/power/mediatek,mt6990-power.h>
++
++    phy@11310000 {
++        compatible = "mediatek,mt6990-pcie0-phy";
++        reg = <0x11310000 0x10000>;
++        reg-names = "sif";
++        #phy-cells = <0>;
++        power-domains = <&spm MT6990_POWER_DOMAIN_PCIE0>;
++        mediatek,scpsys = <&spm_regs>;
++    };
