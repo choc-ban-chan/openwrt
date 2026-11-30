@@ -1,0 +1,76 @@
+Subject: [PATCH] dt-bindings: mmc: describe Air Terminal 6 eMMC power
+
+The Air Terminal 6 switches card power with an active-low GPIO and uses
+fixed 1.8 V signalling. Its firmware advertises 2.8 to 3.1 V in the
+host OCR. Identify this wiring separately from the MT6990 controller.
+
+---
+--- a/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
++++ b/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
+@@ -29,6 +29,12 @@ properties:
+           - mediatek,mt8196-mmc
+           - mediatek,mt8516-mmc
+       - items:
++          - const: softbank,air-terminal-6-mmc
++          - const: mediatek,mt6990-mmc
++        description: |
++          The Air Terminal 6 uses fixed 1.8 V signalling. Its firmware
++          advertises a card VDD range of 2.8 to 3.1 V in the host OCR.
++      - items:
+           - const: mediatek,mt7623-mmc
+           - const: mediatek,mt2701-mmc
+       - items:
+@@ -158,6 +164,10 @@ properties:
+     enum: [32, 64]
+     default: 32
+ 
++  card-power-gpios:
++    maxItems: 1
++    description: Power enable for the soldered eMMC on the Air Terminal 6.
++
+   resets:
+     maxItems: 1
+ 
+@@ -173,14 +183,40 @@ required:
+   - pinctrl-names
+   - pinctrl-0
+   - pinctrl-1
+-  - vmmc-supply
+-  - vqmmc-supply
+ 
+ allOf:
+   - $ref: mmc-controller.yaml#
+   - if:
+       properties:
+         compatible:
++          contains:
++            const: softbank,air-terminal-6-mmc
++    then:
++      properties:
++        vmmc-supply: false
++        vqmmc-supply: false
++        vqmmc2-supply: false
++        mmc-pwrseq: false
++        no-mmc: false
++        no-1-8-v: false
++        mmc-ddr-3_3v: false
++        mmc-ddr-1_2v: false
++        mmc-hs200-1_2v: false
++        mmc-hs400-1_2v: false
++      required:
++        - card-power-gpios
++        - non-removable
++        - no-sd
++        - no-sdio
++    else:
++      properties:
++        card-power-gpios: false
++      required:
++        - vmmc-supply
++        - vqmmc-supply
++  - if:
++      properties:
++        compatible:
+           enum:
+             - mediatek,mt2701-mmc
+             - mediatek,mt6779-mmc

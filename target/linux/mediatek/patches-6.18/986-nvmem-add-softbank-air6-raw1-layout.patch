@@ -1,0 +1,182 @@
+Subject: [PATCH] nvmem: layouts: add Air Terminal 6 raw1 factory data
+
+The raw1 partition holds a fixed Wi-Fi EEPROM and two copies of the
+factory text records. The offsets of mac0 and mac1 within each copy
+vary. Look up each address on demand and use the backup copy if the
+primary has no valid record for that address.
+
+---
+--- a/drivers/nvmem/layouts/Kconfig
++++ b/drivers/nvmem/layouts/Kconfig
+@@ -59,6 +59,17 @@ config NVMEM_LAYOUT_ASCII_ENV
+ 
+ 	  If unsure, say N.
+ 
++config NVMEM_LAYOUT_SOFTBANK_AIR6_RAW1
++	tristate "SoftBank Air Terminal 6 factory raw1 layout"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on NVMEM_BLOCK
++	select GENERIC_NET_UTILS
++	help
++	  This layout provides the LAN and WAN addresses and Wi-Fi EEPROM
++	  stored in the raw1 eMMC partition of the SoftBank Air Terminal 6.
++
++	  If unsure, say N.
++
+ endmenu
+ 
+ endif
+--- a/drivers/nvmem/layouts/Makefile
++++ b/drivers/nvmem/layouts/Makefile
+@@ -9,3 +9,4 @@ obj-$(CONFIG_NVMEM_LAYOUT_ONIE_TLV) += o
+ obj-$(CONFIG_NVMEM_LAYOUT_U_BOOT_ENV) += u-boot-env.o
+ obj-$(CONFIG_NVMEM_LAYOUT_ADTRAN) += adtran.o
+ obj-$(CONFIG_NVMEM_LAYOUT_ASCII_ENV) += ascii-env.o
++obj-$(CONFIG_NVMEM_LAYOUT_SOFTBANK_AIR6_RAW1) += softbank-air6-raw1.o
+--- /dev/null
++++ b/drivers/nvmem/layouts/softbank-air6-raw1.c
+@@ -0,0 +1,144 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/etherdevice.h>
++#include <linux/module.h>
++#include <linux/nvmem-consumer.h>
++#include <linux/nvmem-provider.h>
++#include <linux/of.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++
++#include "../internals.h"
++
++#define AIR6_FACTORY_PRIMARY	0x80000
++#define AIR6_FACTORY_BACKUP	0xc0000
++#define AIR6_FACTORY_SIZE	SZ_4K
++
++static int air6_find_mac(const char *bank, size_t size, const char *key, u8 *mac)
++{
++	const char *line = bank, *end = memchr(bank, '\0', size);
++	size_t key_len = strlen(key);
++
++	if (!end)
++		return -EINVAL;
++
++	while (line < end) {
++		const char *next = strchrnul(line, '\n');
++		size_t len = next - line;
++
++		if (len && line[len - 1] == '\r')
++			len--;
++		if (len >= key_len && !memcmp(line, key, key_len)) {
++			if (len != key_len + MAC_ADDR_STR_LEN ||
++			    !mac_pton(line + key_len, mac) ||
++			    !is_valid_ether_addr(mac))
++				return -EINVAL;
++			return 0;
++		}
++		line = next + 1;
++	}
++
++	return -ENOENT;
++}
++
++static int air6_read_mac(struct nvmem_device *nvmem, const char *key,
++			 void *buf, size_t bytes)
++{
++	u8 mac[ETH_ALEN] __aligned(2);
++	int ret;
++
++	ret = air6_find_mac(buf, bytes, key, mac);
++	if (ret) {
++		ret = nvmem_device_read(nvmem, AIR6_FACTORY_BACKUP, bytes, buf);
++		if (ret < 0)
++			return ret;
++		if (ret != bytes)
++			return -EIO;
++		ret = air6_find_mac(buf, bytes, key, mac);
++	}
++	if (!ret)
++		memcpy(buf, mac, ETH_ALEN);
++
++	return ret;
++}
++
++static int air6_read_lan_mac(void *priv, const char *id, int index,
++			     unsigned int offset, void *buf, size_t bytes)
++{
++	return air6_read_mac(priv, "mac0=", buf, bytes);
++}
++
++static int air6_read_wan_mac(void *priv, const char *id, int index,
++			     unsigned int offset, void *buf, size_t bytes)
++{
++	return air6_read_mac(priv, "mac1=", buf, bytes);
++}
++
++static int air6_add_mac_cell(struct nvmem_layout *layout, const char *name,
++			     nvmem_cell_post_process_t read_mac, bool optional)
++{
++	struct nvmem_cell_info cell = {
++		.name = name,
++		.offset = AIR6_FACTORY_PRIMARY,
++		.raw_len = AIR6_FACTORY_SIZE,
++		.bytes = ETH_ALEN,
++		.read_post_process = read_mac,
++		.priv = layout->nvmem,
++	};
++	int ret;
++
++	cell.np = of_get_child_by_name(layout->dev.of_node, name);
++	if (!cell.np)
++		return optional ? 0 : -EINVAL;
++
++	ret = nvmem_add_one_cell(layout->nvmem, &cell);
++	if (ret)
++		of_node_put(cell.np);
++
++	return ret;
++}
++
++static int air6_raw1_add_cells(struct nvmem_layout *layout)
++{
++	int ret;
++
++	ret = nvmem_add_cells_from_dt(layout->nvmem, layout->dev.of_node);
++	if (ret)
++		return ret;
++
++	ret = air6_add_mac_cell(layout, "mac-address", air6_read_lan_mac, false);
++	if (ret)
++		return ret;
++
++	return air6_add_mac_cell(layout, "wan-mac-address", air6_read_wan_mac, true);
++}
++
++static int air6_raw1_probe(struct nvmem_layout *layout)
++{
++	layout->add_cells = air6_raw1_add_cells;
++
++	return nvmem_layout_register(layout);
++}
++
++static void air6_raw1_remove(struct nvmem_layout *layout)
++{
++	nvmem_layout_unregister(layout);
++}
++
++static const struct of_device_id air6_raw1_match[] = {
++	{ .compatible = "softbank,air-terminal-6-raw1" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, air6_raw1_match);
++
++static struct nvmem_layout_driver air6_raw1_layout = {
++	.driver = {
++		.name = "softbank-air6-raw1",
++		.of_match_table = air6_raw1_match,
++	},
++	.probe = air6_raw1_probe,
++	.remove = air6_raw1_remove,
++};
++module_nvmem_layout_driver(air6_raw1_layout);
++
++MODULE_DESCRIPTION("SoftBank Air Terminal 6 factory NVMEM layout");
++MODULE_LICENSE("GPL");
