@@ -1,0 +1,16 @@
+Subject: [PATCH] dt-bindings: watchdog: mediatek: add MT6990
+
+MT6990 uses the MT6589 watchdog programming model. Add its compatible to
+the existing fallback group.
+
+---
+--- a/Documentation/devicetree/bindings/watchdog/mediatek,mtk-wdt.yaml
++++ b/Documentation/devicetree/bindings/watchdog/mediatek,mtk-wdt.yaml
+@@ -37,6 +37,7 @@ properties:
+               - mediatek,mt6572-wdt
+               - mediatek,mt6582-wdt
+               - mediatek,mt6797-wdt
++              - mediatek,mt6990-wdt
+               - mediatek,mt7622-wdt
+               - mediatek,mt7623-wdt
+               - mediatek,mt7629-wdt

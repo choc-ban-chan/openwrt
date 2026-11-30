@@ -1,0 +1,134 @@
+Subject: [PATCH] PCI: mediatek-gen3: initialize the MT6990 hosts
+
+Allow DVFSRC voltage requests and enable hardware INTx clear before link
+training. PCIe0 also suppresses PIPE reset and masks unsupported lane
+margining capabilities. Select its setup through the host match data.
+Resume uses the same startup path.
+
+The sequence follows the GPL-2.0 MediaTek driver by Jianjun Wang, copyright
+2020 MediaTek Inc.
+https://github.com/soralis0912/SBA6D-OSS/tree/c7508cb46a6f
+kernel/src-scrubbed/drivers/pci/controller/pcie-mediatek-gen3.c
+
+---
+--- a/drivers/pci/controller/pcie-mediatek-gen3.c
++++ b/drivers/pci/controller/pcie-mediatek-gen3.c
+@@ -112,6 +112,17 @@
+ #define PCIE_MISC_CTRL_REG		0x348
+ #define PCIE_DISABLE_DVFSRC_VLT_REQ	BIT(1)
+ 
++/* MT6990 controller settings */
++#define PCIE_DIS_PIPE_RST_PHY		BIT(12)
++#define PCIE_LOCAL_CTRL_REG		0x1ac
++#define PCIE_INTX_HWCLR			BIT(3)
++#define PCIE_LMR0_REG			0x350
++#define PCIE_VOL_MARGIN_SUPP		BIT(0)
++#define PCIE_INDP_VOL_MARGIN_SUPP	BIT(1)
++#define PCIE_VOL_STEP_NUM		GENMASK(14, 8)
++#define PCIE_LMR1_REG			0x354
++#define PCIE_MAX_VOL_OFFSET		GENMASK(5, 0)
++
+ #define PCIE_TRANS_TABLE_BASE_REG	0x800
+ #define PCIE_ATR_SRC_ADDR_MSB_OFFSET	0x4
+ #define PCIE_ATR_TRSL_ADDR_LSB_OFFSET	0x8
+@@ -152,12 +163,14 @@ enum mtk_gen3_pcie_flags {
+ /**
+  * struct mtk_gen3_pcie_pdata - differentiate between host generations
+  * @power_up: pcie power_up callback
++ * @pre_init: optional controller setup before link training
+  * @phy_resets: phy reset lines SoC data.
+  * @sys_clk_rdy_time_us: System clock ready time override (microseconds)
+  * @flags: pcie device flags.
+  */
+ struct mtk_gen3_pcie_pdata {
+ 	int (*power_up)(struct mtk_gen3_pcie *pcie);
++	void (*pre_init)(struct mtk_gen3_pcie *pcie);
+ 	struct {
+ 		const char *id[MAX_NUM_PHY_RESETS];
+ 		int num_resets;
+@@ -409,6 +422,40 @@ static void mtk_pcie_enable_msi(struct m
+ 	writel_relaxed(val, pcie->base + PCIE_INT_ENABLE_REG);
+ }
+ 
++static void mtk_pcie_mt6990_pre_init(struct mtk_gen3_pcie *pcie)
++{
++	u32 val;
++
++	val = readl_relaxed(pcie->base + PCIE_MISC_CTRL_REG);
++	val &= ~PCIE_DISABLE_DVFSRC_VLT_REQ;
++	writel_relaxed(val, pcie->base + PCIE_MISC_CTRL_REG);
++
++	val = readl_relaxed(pcie->base + PCIE_LOCAL_CTRL_REG);
++	val |= PCIE_INTX_HWCLR;
++	writel_relaxed(val, pcie->base + PCIE_LOCAL_CTRL_REG);
++}
++
++static void mtk_pcie_mt6990_pcie0_pre_init(struct mtk_gen3_pcie *pcie)
++{
++	u32 val;
++
++	/* Keep the controller resets from resetting the PHY via PIPE. */
++	val = readl_relaxed(pcie->base + PCIE_RST_CTRL_REG);
++	val |= PCIE_DIS_PIPE_RST_PHY;
++	writel_relaxed(val, pcie->base + PCIE_RST_CTRL_REG);
++
++	val = readl_relaxed(pcie->base + PCIE_LMR0_REG);
++	val &= ~(PCIE_VOL_MARGIN_SUPP | PCIE_INDP_VOL_MARGIN_SUPP |
++		 PCIE_VOL_STEP_NUM);
++	writel_relaxed(val, pcie->base + PCIE_LMR0_REG);
++
++	val = readl_relaxed(pcie->base + PCIE_LMR1_REG);
++	val &= ~PCIE_MAX_VOL_OFFSET;
++	writel_relaxed(val, pcie->base + PCIE_LMR1_REG);
++
++	mtk_pcie_mt6990_pre_init(pcie);
++}
++
+ static int mtk_pcie_startup_port(struct mtk_gen3_pcie *pcie)
+ {
+ 	struct resource_entry *entry;
+@@ -465,10 +512,14 @@ static int mtk_pcie_startup_port(struct
+ 	val &= ~PCIE_INTX_ENABLE;
+ 	writel_relaxed(val, pcie->base + PCIE_INT_ENABLE_REG);
+ 
+-	/* Disable DVFSRC voltage request */
+-	val = readl_relaxed(pcie->base + PCIE_MISC_CTRL_REG);
+-	val |= PCIE_DISABLE_DVFSRC_VLT_REQ;
+-	writel_relaxed(val, pcie->base + PCIE_MISC_CTRL_REG);
++	if (pcie->soc->pre_init) {
++		pcie->soc->pre_init(pcie);
++	} else {
++		/* Disable DVFSRC voltage request */
++		val = readl_relaxed(pcie->base + PCIE_MISC_CTRL_REG);
++		val |= PCIE_DISABLE_DVFSRC_VLT_REQ;
++		writel_relaxed(val, pcie->base + PCIE_MISC_CTRL_REG);
++	}
+ 
+ 	if (pcie->wifi_reset) {
+ 		gpiod_set_value_cansleep(pcie->wifi_reset, 1);
+@@ -1358,6 +1409,16 @@ static const struct dev_pm_ops mtk_pcie_
+ 				  mtk_pcie_resume_noirq)
+ };
+ 
++static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt6990 = {
++	.power_up = mtk_pcie_power_up,
++	.pre_init = mtk_pcie_mt6990_pre_init,
++};
++
++static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt6990_pcie0 = {
++	.power_up = mtk_pcie_power_up,
++	.pre_init = mtk_pcie_mt6990_pcie0_pre_init,
++};
++
+ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt8192 = {
+ 	.power_up = mtk_pcie_power_up,
+ 	.phy_resets = {
+@@ -1388,6 +1449,8 @@ static const struct mtk_gen3_pcie_pdata
+ 
+ static const struct of_device_id mtk_pcie_of_match[] = {
+ 	{ .compatible = "airoha,en7581-pcie", .data = &mtk_pcie_soc_en7581 },
++	{ .compatible = "mediatek,mt6990-pcie", .data = &mtk_pcie_soc_mt6990 },
++	{ .compatible = "mediatek,mt6990-pcie0", .data = &mtk_pcie_soc_mt6990_pcie0 },
+ 	{ .compatible = "mediatek,mt8192-pcie", .data = &mtk_pcie_soc_mt8192 },
+ 	{ .compatible = "mediatek,mt8196-pcie", .data = &mtk_pcie_soc_mt8196 },
+ 	{},

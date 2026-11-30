@@ -1,0 +1,17 @@
+Subject: [PATCH] dt-bindings: clock: mediatek: add MT6990 I2C wrapper IDs
+
+Define the two clock outputs for I2C2 and I2C3 in wrapper 1.
+
+---
+--- /dev/null
++++ b/include/dt-bindings/clock/mediatek,mt6990-imp-iic-wrap1.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++
++#ifndef _DT_BINDINGS_CLK_MT6990_IMP_IIC_WRAP1_H
++#define _DT_BINDINGS_CLK_MT6990_IMP_IIC_WRAP1_H
++
++#define CLK_IMP_IIC_WRAP1_I2C2	0
++#define CLK_IMP_IIC_WRAP1_I2C3	1
++
++#endif

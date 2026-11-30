@@ -1,0 +1,102 @@
+Subject: [PATCH] clk: mediatek: add MT6990 VLP PCIe gates
+
+Register the seven PCIe0 clocks in VLPCFG. The active-low gates share a
+register. The bit assignments follow the MediaTek VLP clock driver.
+
+---
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -383,6 +383,16 @@ config COMMON_CLK_MT6990_PERICFG_AO
+ 	  They use parent clocks supplied by the rest of the MT6990
+ 	  clock tree.
+ 
++config COMMON_CLK_MT6990_VLPCFG
++	tristate "VLP configuration clock gates for MediaTek MT6990"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	select COMMON_CLK_MEDIATEK
++	help
++	  Register the PCIe clock gates in the MediaTek MT6990
++	  low-power configuration block. These gates supply the
++	  transaction layer, reference, AXI and SRAM clocks
++	  for the first PCIe controller.
++
+ config COMMON_CLK_MT6990_TOPCKGEN
+ 	bool "Top clock generator for MediaTek MT6990"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -54,6 +54,7 @@ obj-$(CONFIG_COMMON_CLK_MT2712_VENCSYS)
+ obj-$(CONFIG_COMMON_CLK_MT6990_PERICFG_AO) += clk-mt6990-pericfg-ao.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_APMIXEDSYS) += clk-mt6990-apmixedsys.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_TOPCKGEN) += clk-mt6990-topckgen.o
++obj-$(CONFIG_COMMON_CLK_MT6990_VLPCFG) += clk-mt6990-vlpcfg.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_XFI_PLL) += clk-mt6990-xfi-pll.o
+ obj-$(CONFIG_COMMON_CLK_MT7622) += clk-mt7622-apmixedsys.o clk-mt7622.o \
+ 				   clk-mt7622-infracfg.o
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6990-vlpcfg.c
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#include <dt-bindings/clock/mediatek,mt6990-vlpcfg.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++#include "clk-gate.h"
++#include "clk-mtk.h"
++
++static const struct mtk_gate_regs vlpcfg_pcie_regs = {
++	.set_ofs = 0x118,
++	.clr_ofs = 0x118,
++	.sta_ofs = 0x118,
++};
++
++#define GATE_VLPCFG_PCIE(_id, _name, _parent, _shift)			\
++	GATE_MTK(_id, _name, _parent, &vlpcfg_pcie_regs, _shift,		\
++		 &mtk_clk_gate_ops_no_setclr)
++
++static const struct mtk_gate vlpcfg_clks[] = {
++	GATE_VLPCFG_PCIE(CLK_VLPCFG_PCIE_TL_32K,
++			 "vlpcfg_pcie_tl_32k", "clk32k", 0),
++	GATE_VLPCFG_PCIE(CLK_VLPCFG_PCIE_TL_26M,
++			 "vlpcfg_pcie_tl_26m", "clk26m", 1),
++	GATE_VLPCFG_PCIE(CLK_VLPCFG_PCIE_TL_96M,
++			 "vlpcfg_pcie_tl_96m", "vlp_tl_vlp_sel", 2),
++	GATE_VLPCFG_PCIE(CLK_VLPCFG_PCIE_TL_ULPOSC,
++			 "vlpcfg_pcie_tl_ulposc", "osc_d10", 3),
++	GATE_VLPCFG_PCIE(CLK_VLPCFG_PCIE_REF_CK_26M,
++			 "vlpcfg_pcie_ref_26m", "clk26m", 5),
++	GATE_VLPCFG_PCIE(CLK_VLPCFG_PCIE_AXI250,
++			 "vlpcfg_pcie_axi250", "pcie_250m_sel", 6),
++	GATE_VLPCFG_PCIE(CLK_VLPCFG_PCIE_SRAM_26M,
++			 "vlpcfg_pcie_sram_26m", "clk26m", 7),
++};
++
++static const struct mtk_clk_desc vlpcfg_desc = {
++	.clks = vlpcfg_clks,
++	.num_clks = ARRAY_SIZE(vlpcfg_clks),
++};
++
++static const struct of_device_id of_match_clk_mt6990_vlpcfg[] = {
++	{ .compatible = "mediatek,mt6990-vlpcfg", .data = &vlpcfg_desc },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, of_match_clk_mt6990_vlpcfg);
++
++static struct platform_driver clk_mt6990_vlpcfg_driver = {
++	.probe = mtk_clk_simple_probe,
++	.remove = mtk_clk_simple_remove,
++	.driver = {
++		.name = "clk-mt6990-vlpcfg",
++		.of_match_table = of_match_clk_mt6990_vlpcfg,
++	},
++};
++module_platform_driver(clk_mt6990_vlpcfg_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6990 VLP configuration clock driver");
++MODULE_LICENSE("GPL");

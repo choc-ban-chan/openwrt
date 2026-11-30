@@ -1,0 +1,15 @@
+Subject: [PATCH] dt-bindings: i2c: mediatek: add MT6990
+
+Add a compatible for the MT6990 I2C controller.
+
+---
+--- a/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
++++ b/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
+@@ -22,6 +22,7 @@ properties:
+       - const: mediatek,mt2712-i2c
+       - const: mediatek,mt6577-i2c
+       - const: mediatek,mt6589-i2c
++      - const: mediatek,mt6990-i2c
+       - const: mediatek,mt7622-i2c
+       - const: mediatek,mt7981-i2c
+       - const: mediatek,mt7986-i2c
