@@ -11,6 +11,7 @@
 #include <dt-bindings/clock/mediatek,mt6990-vlpcfg.h>
 #include <dt-bindings/clock/mediatek,mt6990-vlpcksys.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/phy/phy.h>
 #include <dt-bindings/power/mediatek,mt6990-power.h>
 
 / {
@@ -181,6 +182,32 @@
 			compatible = "mediatek,mt6990-pericfg-ao";
 			reg = <0 0x11036000 0 0x1000>;
 			#clock-cells = <1>;
+		};
+
+		ssusb: usb@11201000 {
+			compatible = "mediatek,mt6990-mtu3", "mediatek,mtu3";
+			reg = <0 0x11201000 0 0x2e00>,
+			      <0 0x11203e00 0 0x100>;
+			reg-names = "mac", "ippc";
+			interrupts = <GIC_SPI 274 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pericfg CLK_PERAO_USB_SYS>,
+				 <&pericfg CLK_PERAO_USB_XHCI>;
+			clock-names = "sys_ck", "ref_ck";
+			phys = <&usb2_phy PHY_TYPE_USB2>, <&usb3_phy PHY_TYPE_USB3>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_SSUSB_TOP>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			status = "disabled";
+
+			usb@11200000 {
+				compatible = "mediatek,mt6990-xhci", "mediatek,mtk-xhci";
+				reg = <0 0x11200000 0 0x1000>;
+				reg-names = "mac";
+				interrupts = <GIC_SPI 275 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&clk26m>;
+				clock-names = "sys_ck";
+			};
 		};
 
 		mmc0: mmc@11230000 {
@@ -403,6 +430,70 @@
 			status = "disabled";
 		};
 
+		efuse@11d50b94 {
+			compatible = "mediatek,mt6990-efuse", "mediatek,efuse";
+			reg = <0 0x11d50b94 0 8>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			usb2_intr: usb2-intr@0,0 {
+				reg = <0 1>;
+				bits = <0 6>;
+			};
+
+			usb2_term: usb2-term@1,0 {
+				reg = <1 1>;
+				bits = <0 4>;
+			};
+
+			usb3_intr: usb3-intr@5,6 {
+				reg = <5 2>;
+				bits = <6 5>;
+			};
+
+			usb3_pmos: usb3-pmos@4,4 {
+				reg = <4 2>;
+				bits = <4 5>;
+			};
+
+			usb3_nmos: usb3-nmos@5,1 {
+				reg = <5 1>;
+				bits = <1 5>;
+			};
+
+			usb3_rx: usb3-rx@4,0 {
+				reg = <4 1>;
+				bits = <0 4>;
+			};
+		};
+
+		usb_phy: xs-phy@11ec3000 {
+			compatible = "mediatek,mt6990-xsphy", "mediatek,xsphy";
+			reg = <0 0x11ec3000 0 0x200>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			status = "disabled";
+
+			usb2_phy: usb-phy@11ec0000 {
+				reg = <0 0x11ec0000 0 0x400>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+				nvmem-cells = <&usb2_intr>, <&usb2_term>;
+				nvmem-cell-names = "intr", "term";
+			};
+
+			usb3_phy: usb-phy@11ec3400 {
+				reg = <0 0x11ec3400 0 0x500>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+				nvmem-cells = <&usb3_intr>, <&usb3_pmos>, <&usb3_nmos>, <&usb3_rx>;
+				nvmem-cell-names = "intr", "tx-pmos", "tx-nmos", "rx_imp";
+			};
+		};
+
 		i2c2: i2c@11ed0000 {
 			compatible = "mediatek,mt6990-i2c";
 			reg = <0 0x11ed0000 0 0x1000>,
@@ -452,6 +543,19 @@
 					clock-names = "netsys", "wedsys", "medsys", "net500",
 						      "net2x";
 					status = "disabled";
+				};
+
+				ssusb_phy_pd: power-domain@b {
+					reg = <MT6990_POWER_DOMAIN_SSUSB_PHY>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+					status = "disabled";
+
+					power-domain@a {
+						reg = <MT6990_POWER_DOMAIN_SSUSB_TOP>;
+						#power-domain-cells = <0>;
+					};
 				};
 
 				pcie1_pd: power-domain@d {
@@ -529,6 +633,19 @@
 			compatible = "mediatek,mt6990-vlpcksys";
 			reg = <0 0x12013000 0 0x1000>;
 			#clock-cells = <1>;
+			status = "disabled";
+		};
+
+		pmif: spmi@12804000 {
+			compatible = "mediatek,mt6990-spmi";
+			reg = <0 0x12804000 0 0x8ff>,
+			      <0 0x12806000 0 0x120>;
+			reg-names = "pmif", "spmimst";
+			clocks = <&vlpcksys CLK_VLP_CK_PWRAP_ULPOSC_SEL>,
+				 <&vlpcksys CLK_VLP_CK_SPMI_M_MST_SEL>;
+			clock-names = "vlp_pmif_clk_mux", "vlp_spmimst_m_clk_mux";
+			#address-cells = <2>;
+			#size-cells = <0>;
 			status = "disabled";
 		};
 
