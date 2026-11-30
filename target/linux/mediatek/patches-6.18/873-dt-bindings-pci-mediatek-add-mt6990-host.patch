@@ -1,0 +1,101 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: PCI: mediatek: describe the MT6990 hosts
+
+PCIe0 takes nine clocks, including its VLP clocks. The other two hosts use
+seven. Give PCIe0 its own compatible so each host has one clock list.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/pci/mediatek-pcie-gen3.yaml
++++ b/Documentation/devicetree/bindings/pci/mediatek-pcie-gen3.yaml
+@@ -56,6 +56,9 @@ properties:
+           - enum:
+               - mediatek,mt6991-pcie
+           - const: mediatek,mt8196-pcie
++      - enum:
++          - mediatek,mt6990-pcie
++          - mediatek,mt6990-pcie0
+       - const: mediatek,mt8192-pcie
+       - const: mediatek,mt8196-pcie
+       - const: airoha,en7581-pcie
+@@ -92,11 +95,11 @@ properties:
+ 
+   clocks:
+     minItems: 1
+-    maxItems: 6
++    maxItems: 9
+ 
+   clock-names:
+     minItems: 1
+-    maxItems: 6
++    maxItems: 9
+ 
+   assigned-clocks:
+     maxItems: 1
+@@ -298,6 +301,66 @@ allOf:
+             - const: phy-lane1
+             - const: phy-lane2
+ 
++  - if:
++      properties:
++        compatible:
++          enum:
++            - mediatek,mt6990-pcie
++            - mediatek,mt6990-pcie0
++    then:
++      properties:
++        mediatek,pbus-csr: false
++      required:
++        - phys
++        - phy-names
++        - power-domains
++    else:
++      properties:
++        clocks:
++          maxItems: 6
++        clock-names:
++          maxItems: 6
++
++  - if:
++      properties:
++        compatible:
++          const: mediatek,mt6990-pcie0
++    then:
++      properties:
++        clocks:
++          minItems: 9
++          maxItems: 9
++        clock-names:
++          items:
++            - const: peri-tx
++            - const: tl-32k
++            - const: tl-26m
++            - const: tl-96m
++            - const: tl-ulposc
++            - const: ref-26m
++            - const: axi-250m
++            - const: sram-26m
++            - const: tl-vlp
++
++  - if:
++      properties:
++        compatible:
++          const: mediatek,mt6990-pcie
++    then:
++      properties:
++        clocks:
++          minItems: 7
++          maxItems: 7
++        clock-names:
++          items:
++            - const: tl
++            - const: ref
++            - const: axi
++            - const: ahb
++            - const: peri-26m
++            - const: tl-top
++            - const: axi-top
++
+ unevaluatedProperties: false
+ 
+ examples:

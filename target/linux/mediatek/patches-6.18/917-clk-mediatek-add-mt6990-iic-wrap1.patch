@@ -1,0 +1,98 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] clk: mediatek: read back the MT6990 I2C wrapper gates
+
+With the standard gate operations, I2C2 timed out during early
+front-panel LED access. With readback on enable alone, clock enable
+and the brightness update returned -EIO. That result does not tell
+us whether the read failed or the gate was still closed.
+
+Read back the disable write before releasing the parent clock.
+On the Air Terminal 6 this restored early LED access even with the
+standard enable callback. Limit the change to the two gates in
+wrapper 1.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/clk/mediatek/clk-mt6990-pericfg-ao.c
++++ b/drivers/clk/mediatek/clk-mt6990-pericfg-ao.c
+@@ -4,6 +4,7 @@
+  * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
+  */
+ 
++#include <dt-bindings/clock/mediatek,mt6990-imp-iic-wrap1.h>
+ #include <dt-bindings/clock/mediatek,mt6990-pericfg-ao.h>
+ #include <linux/clk-provider.h>
+ #include <linux/module.h>
+@@ -103,7 +104,29 @@ static const struct mtk_clk_desc perao_d
+ 	.num_clks = ARRAY_SIZE(perao_clks),
+ };
+ 
++/* The resource covers the single wrapper 1 gate register. */
++static const struct mtk_gate_regs imp_iic_wrap1_regs = {
++	.set_ofs = 0,
++	.clr_ofs = 0,
++	.sta_ofs = 0,
++};
++
++static const struct mtk_gate imp_iic_wrap1_clks[] = {
++	GATE_MTK(CLK_IMP_IIC_WRAP1_I2C2, "imp_iic_wrap1_i2c2", "i2c_ck",
++		 &imp_iic_wrap1_regs, 0,
++		 &mtk_clk_gate_ops_no_setclr_readback),
++	GATE_MTK(CLK_IMP_IIC_WRAP1_I2C3, "imp_iic_wrap1_i2c3", "i2c_ck",
++		 &imp_iic_wrap1_regs, 1,
++		 &mtk_clk_gate_ops_no_setclr_readback),
++};
++
++static const struct mtk_clk_desc imp_iic_wrap1_desc = {
++	.clks = imp_iic_wrap1_clks,
++	.num_clks = ARRAY_SIZE(imp_iic_wrap1_clks),
++};
++
+ static const struct of_device_id of_match_clk_mt6990_perao[] = {
++	{ .compatible = "mediatek,mt6990-imp-iic-wrap1", .data = &imp_iic_wrap1_desc },
+ 	{ .compatible = "mediatek,mt6990-pericfg-ao", .data = &perao_desc },
+ 	{ /* sentinel */ }
+ };
+--- a/drivers/clk/mediatek/clk-gate.c
++++ b/drivers/clk/mediatek/clk-gate.c
+@@ -140,6 +140,16 @@ static void mtk_cg_disable_no_setclr(str
+ 	mtk_cg_set_bit_no_setclr(hw);
+ }
+ 
++static void mtk_cg_disable_no_setclr_readback(struct clk_hw *hw)
++{
++	struct mtk_clk_gate *cg = to_mtk_clk_gate(hw);
++	unsigned int val;
++
++	mtk_cg_disable_no_setclr(hw);
++	/* Complete the update before the clock core disables the parent. */
++	regmap_read(cg->regmap, cg->gate->regs->sta_ofs, &val);
++}
++
+ static int mtk_cg_enable_inv_no_setclr(struct clk_hw *hw)
+ {
+ 	mtk_cg_set_bit_no_setclr(hw);
+@@ -196,6 +206,13 @@ const struct clk_ops mtk_clk_gate_ops_no
+ };
+ EXPORT_SYMBOL_GPL(mtk_clk_gate_ops_no_setclr);
+ 
++const struct clk_ops mtk_clk_gate_ops_no_setclr_readback = {
++	.is_enabled	= mtk_cg_bit_is_cleared,
++	.enable		= mtk_cg_enable_no_setclr,
++	.disable	= mtk_cg_disable_no_setclr_readback,
++};
++EXPORT_SYMBOL_GPL(mtk_clk_gate_ops_no_setclr_readback);
++
+ const struct clk_ops mtk_clk_gate_ops_no_setclr_inv = {
+ 	.is_enabled	= mtk_cg_bit_is_set,
+ 	.enable		= mtk_cg_enable_inv_no_setclr,
+--- a/drivers/clk/mediatek/clk-gate.h
++++ b/drivers/clk/mediatek/clk-gate.h
+@@ -18,6 +18,7 @@ struct device_node;
+ extern const struct clk_ops mtk_clk_gate_ops_setclr;
+ extern const struct clk_ops mtk_clk_gate_ops_setclr_inv;
+ extern const struct clk_ops mtk_clk_gate_ops_no_setclr;
++extern const struct clk_ops mtk_clk_gate_ops_no_setclr_readback;
+ extern const struct clk_ops mtk_clk_gate_ops_no_setclr_inv;
+ extern const struct clk_ops mtk_clk_gate_hwv_ops_setclr;
+ extern const struct clk_ops mtk_clk_gate_hwv_ops_setclr_inv;

@@ -1,0 +1,88 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] pinctrl: aw9523: respect reset polarity and wait for recovery
+
+Request the optional reset GPIO deasserted so the chip can accept a
+software reset. If that fails, pulse the line using its descriptor
+polarity or return the error if the board has no reset GPIO.
+
+Wait 5 to 6 ms after either reset before reading the chip ID. Defer
+register cache population until the chip has been initialized so that
+the first register reads do not precede reset.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/pinctrl/pinctrl-aw9523.c
++++ b/drivers/pinctrl/pinctrl-aw9523.c
+@@ -28,14 +28,9 @@
+ #define AW9523_NUM_PORTS		2
+ #define AW9523_PINS_PER_PORT		8
+ 
+-/*
+- * HW needs at least 20uS for reset and at least 1-2uS to recover from
+- * reset, but we have to account for eventual board quirks, if any:
+- * for this reason, keep reset asserted for 50uS and wait for 20uS
+- * to recover from the reset.
+- */
++/* RSTN needs a pulse of at least 20 us. */
+ #define AW9523_HW_RESET_US		50
+-#define AW9523_HW_RESET_RECOVERY_US	20
++#define AW9523_RESET_RECOVERY_US	5000
+ 
+ /* Port 0: P0_0...P0_7 - Port 1: P1_0...P1_7 */
+ #define AW9523_PIN_TO_PORT(pin)		(pin >> 3)
+@@ -724,20 +719,21 @@ static int aw9523_drive_reset_gpio(struc
+ 		goto done;
+ 
+ 	dev_dbg(awi->dev, "Cannot execute soft reset: trying hard reset\n");
+-	ret = gpiod_direction_output(awi->reset_gpio, 0);
++	if (!awi->reset_gpio)
++		return ret;
++	ret = gpiod_direction_output(awi->reset_gpio, 1);
+ 	if (ret)
+ 		return ret;
+ 
+ 	/* The reset pulse has to be longer than 20uS due to deglitch */
+ 	usleep_range(AW9523_HW_RESET_US, AW9523_HW_RESET_US + 1);
+ 
+-	ret = gpiod_direction_output(awi->reset_gpio, 1);
++	ret = gpiod_direction_output(awi->reset_gpio, 0);
+ 	if (ret)
+ 		return ret;
+ done:
+-	/* The HW needs at least 1uS to reliably recover after reset */
+-	usleep_range(AW9523_HW_RESET_RECOVERY_US,
+-		     AW9523_HW_RESET_RECOVERY_US + 1);
++	/* Allow the chip to accept I2C commands after either reset. */
++	usleep_range(AW9523_RESET_RECOVERY_US, AW9523_RESET_RECOVERY_US + 1000);
+ 
+ 	/* Check the ChipID */
+ 	ret = regmap_read(awi->regmap, AW9523_REG_CHIPID, &chip_id);
+@@ -958,6 +954,7 @@ static int aw9523_hw_init(struct aw9523
+ static int aw9523_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
++	struct regmap_config regmap = aw9523_regmap;
+ 	struct pinctrl_desc *pdesc;
+ 	struct aw9523 *awi;
+ 	int ret;
+@@ -969,12 +966,17 @@ static int aw9523_probe(struct i2c_clien
+ 	i2c_set_clientdata(client, awi);
+ 
+ 	awi->dev = dev;
+-	awi->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	awi->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
+ 	if (IS_ERR(awi->reset_gpio))
+ 		return PTR_ERR(awi->reset_gpio);
+-	gpiod_set_consumer_name(awi->reset_gpio, "aw9523 reset");
+ 
+-	awi->regmap = devm_regmap_init_i2c(client, &aw9523_regmap);
++	if (awi->reset_gpio)
++		gpiod_set_consumer_name(awi->reset_gpio, "aw9523 reset");
++
++	/* Fill the register cache in aw9523_hw_init() after reset. */
++	regmap.cache_type = REGCACHE_NONE;
++	regmap.num_reg_defaults_raw = 0;
++	awi->regmap = devm_regmap_init_i2c(client, &regmap);
+ 	if (IS_ERR(awi->regmap))
+ 		return PTR_ERR(awi->regmap);
+ 

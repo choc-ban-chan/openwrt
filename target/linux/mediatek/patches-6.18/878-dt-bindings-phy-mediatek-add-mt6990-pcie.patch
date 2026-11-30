@@ -1,0 +1,106 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: phy: mediatek: describe the MT6990 PCIe PHYs
+
+Each two-lane PHY shares a power domain with its host. Only PHY0 needs the
+system power controller to select root-complex mode. All three PHYs use
+the chip ID registers to select the lane settings for the SoC revision.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/mfd/syscon.yaml
++++ b/Documentation/devicetree/bindings/mfd/syscon.yaml
+@@ -85,6 +85,7 @@ select:
+           - mediatek,mt2701-pctl-a-syscfg
+           - mediatek,mt2712-pctl-a-syscfg
+           - mediatek,mt6397-pctl-pmic-syscfg
++          - mediatek,mt6990-chipid
+           - mediatek,mt6990-ethsys
+           - mediatek,mt6990-infracfg-ao
+           - mediatek,mt7988-topmisc
+@@ -195,6 +196,7 @@ properties:
+           - mediatek,mt2701-pctl-a-syscfg
+           - mediatek,mt2712-pctl-a-syscfg
+           - mediatek,mt6397-pctl-pmic-syscfg
++          - mediatek,mt6990-chipid
+           - mediatek,mt6990-ethsys
+           - mediatek,mt6990-infracfg-ao
+           - mediatek,mt7988-topmisc
+--- /dev/null
++++ b/Documentation/devicetree/bindings/phy/mediatek,mt6990-pcie-phy.yaml
+@@ -0,0 +1,76 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/phy/mediatek,mt6990-pcie-phy.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6990 PCIe PHY
++
++maintainers:
++  - MediaTek SoC mailing list <linux-mediatek@lists.infradead.org>
++
++description:
++  The MT6990 PCIe root complexes use two-lane PHYs with a shared
++  power domain between each PHY and its controller. The first PHY
++  also uses the system power controller for its root-complex mode.
++
++properties:
++  compatible:
++    enum:
++      - mediatek,mt6990-pcie-phy
++      - mediatek,mt6990-pcie0-phy
++
++  reg:
++    maxItems: 1
++
++  reg-names:
++    const: sif
++
++  "#phy-cells":
++    const: 0
++
++  power-domains:
++    maxItems: 1
++
++  mediatek,chipid:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: Phandle to the MT6990 chip ID registers containing the SoC revision.
++
++  mediatek,scpsys:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: System power controller register block used by the first PHY.
++
++required:
++  - compatible
++  - reg
++  - reg-names
++  - "#phy-cells"
++  - power-domains
++  - mediatek,chipid
++
++if:
++  properties:
++    compatible:
++      const: mediatek,mt6990-pcie0-phy
++then:
++  required:
++    - mediatek,scpsys
++else:
++  properties:
++    mediatek,scpsys: false
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/power/mediatek,mt6990-power.h>
++
++    phy@11310000 {
++        compatible = "mediatek,mt6990-pcie0-phy";
++        reg = <0x11310000 0x10000>;
++        reg-names = "sif";
++        #phy-cells = <0>;
++        power-domains = <&spm MT6990_POWER_DOMAIN_PCIE0>;
++        mediatek,chipid = <&chipid>;
++        mediatek,scpsys = <&spm_regs>;
++    };

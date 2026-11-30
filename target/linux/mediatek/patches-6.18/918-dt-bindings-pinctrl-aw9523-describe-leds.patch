@@ -1,0 +1,84 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: pinctrl: aw9523: describe constant-current LEDs
+
+Describe each LED by its pin number. The other pins retain their GPIO and
+pinmux functions. All LED pins share one full-scale current range.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/pinctrl/awinic,aw9523-pinctrl.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/awinic,aw9523-pinctrl.yaml
+@@ -12,6 +12,8 @@ maintainers:
+ description: |
+   The Awinic AW9523/AW9523B I2C GPIO Expander featuring 16 multi-function
+   I/O, 256 steps PWM mode and interrupt support.
++  Pins with LED child nodes are constant-current outputs. The remaining
++  pins are available as GPIOs.
+ 
+ properties:
+   compatible:
+@@ -20,6 +22,12 @@ properties:
+   reg:
+     maxItems: 1
+ 
++  '#address-cells':
++    const: 1
++
++  '#size-cells':
++    const: 0
++
+   '#gpio-cells':
+     description: |
+       Specifying the pin number and flags, as defined in
+@@ -46,8 +54,34 @@ properties:
+   reset-gpios:
+     maxItems: 1
+ 
+-# PIN CONFIGURATION NODES
+ patternProperties:
++  "^led@[0-9a-f]$":
++    type: object
++    $ref: /schemas/leds/common.yaml#
++
++    properties:
++      reg:
++        description: Output number, with port 0 followed by port 1.
++        maximum: 15
++
++      led-max-microamp:
++        minimum: 10775
++        description:
++          All outputs share one current range. The smallest specified
++          limit selects the highest full-scale current at or below it.
++
++      default-state:
++        enum: [off, on]
++
++      max-brightness:
++        minimum: 1
++        maximum: 255
++
++    required:
++      - reg
++
++    unevaluatedProperties: false
++
+   '-pins$':
+     type: object
+     description:
+@@ -88,6 +122,15 @@ patternProperties:
+ 
+     additionalProperties: false
+ 
++if:
++  not:
++    patternProperties:
++      "^led@": false
++then:
++  required:
++    - '#address-cells'
++    - '#size-cells'
++
+ required:
+   - compatible
+   - reg

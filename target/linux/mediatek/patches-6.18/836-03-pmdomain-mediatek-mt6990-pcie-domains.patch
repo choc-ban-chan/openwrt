@@ -1,0 +1,506 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] pmdomain: mediatek: add MT6990 PCIe power sequencing
+
+The PCIe MAC and PHY share a power sequence. Hold the basic clocks
+until both power acknowledgements clear.
+
+If a transition fails, try to restore the previous state. Rollback
+can also fail. Keep the clock references if power-off cannot be
+confirmed and check ownership before releasing them on removal.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/pmdomain/mediatek/mt6990-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mt6990-pm-domains.c
+@@ -4,12 +4,15 @@
+  * Copyright (c) 2015 Pengutronix, Sascha Hauer <kernel@pengutronix.de>
+  */
+ 
+-#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/iopoll.h>
++#include <linux/regmap.h>
+ #include <linux/kernel.h>
+ 
+ #include <dt-bindings/power/mediatek,mt6990-power.h>
+ 
+-#include "mtk-pm-domains.h"
++#include "mtk-pm-domains-private.h"
+ 
+ static const struct scpsys_sram_bank_data mt6990_netsys_sram = {
+ 	.offset = 0xf20,
+@@ -19,6 +22,261 @@ static const struct scpsys_sram_bank_dat
+ 	.ack_shift = 19,
+ };
+ 
++struct mt6990_pcie_data {
++	struct scpsys_domain_ops ops;
++	u32 phy_ctl_offs[2];
++	u32 ana_mask;
++	u32 sleep_mask;
++	bool sleep_in_pericfg;
++};
++
++static const struct mt6990_pcie_data *to_mt6990_pcie(struct scpsys_domain *pd)
++{
++	return container_of_const(pd->data->ops, struct mt6990_pcie_data, ops);
++}
++
++/* MT6990 PCIe domains share control with the PHY interfaces. */
++static int mt6990_pcie_update_phys(struct scpsys_domain *pd, u32 mask, u32 val)
++{
++	const struct mt6990_pcie_data *pcie = to_mt6990_pcie(pd);
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(pcie->phy_ctl_offs); i++) {
++		if (!pcie->phy_ctl_offs[i])
++			break;
++
++		ret = regmap_update_bits(pd->scpsys->base, pcie->phy_ctl_offs[i],
++					 mask, val);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int mt6990_pcie_update_controls(struct scpsys_domain *pd, u32 mask,
++				       u32 val)
++{
++	int ret;
++
++	ret = regmap_update_bits(pd->scpsys->base, pd->data->ctl_offs, mask, val);
++	if (ret)
++		return ret;
++
++	return mt6990_pcie_update_phys(pd, mask, val);
++}
++
++static int mt6990_pcie_sleep_protect(struct scpsys_domain *pd, bool enable)
++{
++	struct scpsys *scpsys = pd->scpsys;
++	struct regmap *pericfg;
++	u32 mask = to_mt6990_pcie(pd)->sleep_mask;
++	u32 val = enable ? mask : 0;
++	int ret;
++
++	if (!to_mt6990_pcie(pd)->sleep_in_pericfg)
++		return regmap_update_bits(pd->scpsys->base, 0x8d8, mask, val);
++
++	pericfg = scpsys->bus_prot[scpsys->bus_prot_index[BUS_PROT_BLOCK_PERI]];
++	ret = regmap_update_bits(pericfg, 0xb74, mask, val);
++	if (ret)
++		return ret;
++
++	return regmap_update_bits(pericfg, 0xb70, mask, val);
++}
++
++static int mt6990_pcie_wait_ack(struct scpsys_domain *pd, bool on)
++{
++	int ret, state;
++
++	ret = read_poll_timeout(scpsys_domain_has_state, state, state != 0,
++				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT, false, pd, on);
++
++	return state < 0 ? state : ret;
++}
++
++static int mt6990_pcie_hw_on(struct scpsys_domain *pd)
++{
++	struct regmap *base = pd->scpsys->base;
++	const struct scpsys_domain_data *data = pd->data;
++	u32 val;
++	int ret;
++
++	ret = mt6990_pcie_sleep_protect(pd, true);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_ON_BIT, PWR_ON_BIT);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_ON_2ND_BIT, PWR_ON_2ND_BIT);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_wait_ack(pd, true);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_RST_B_BIT, PWR_RST_B_BIT);
++	if (ret)
++		return ret;
++
++	ret = regmap_clear_bits(base, data->ctl_offs, PWR_ISO_BIT);
++	if (ret)
++		return ret;
++
++	ret = regmap_set_bits(base, 0xf4c, to_mt6990_pcie(pd)->ana_mask);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_phys(pd, PWR_ISO_BIT, 0);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_CLK_DIS_BIT, 0);
++	if (ret)
++		return ret;
++
++	ret = regmap_clear_bits(base, data->ctl_offs, data->sram_pdn_bits);
++	if (ret)
++		return ret;
++
++	ret = regmap_read_poll_timeout(base, data->ctl_offs, val,
++				       !(val & data->sram_pdn_ack_bits),
++				       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
++	if (ret)
++		return ret;
++
++	return mt6990_pcie_sleep_protect(pd, false);
++}
++
++static int mt6990_pcie_hw_off(struct scpsys_domain *pd)
++{
++	struct regmap *base = pd->scpsys->base;
++	const struct scpsys_domain_data *data = pd->data;
++	int ret;
++
++	ret = mt6990_pcie_sleep_protect(pd, true);
++	if (ret)
++		return ret;
++
++	/* The PCIe power-off sequence does not wait for the MAC SRAM ACK. */
++	ret = regmap_set_bits(base, data->ctl_offs, data->sram_pdn_bits);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_phys(pd, PWR_ISO_BIT, PWR_ISO_BIT);
++	if (ret)
++		return ret;
++
++	ret = regmap_clear_bits(base, 0xf4c, to_mt6990_pcie(pd)->ana_mask);
++	if (ret)
++		return ret;
++
++	ret = regmap_set_bits(base, data->ctl_offs, PWR_ISO_BIT);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_CLK_DIS_BIT, PWR_CLK_DIS_BIT);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_RST_B_BIT, 0);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_ON_BIT, 0);
++	if (ret)
++		return ret;
++
++	ret = mt6990_pcie_update_controls(pd, PWR_ON_2ND_BIT, 0);
++	if (ret)
++		return ret;
++
++	return mt6990_pcie_wait_ack(pd, false);
++}
++
++static void mt6990_pcie_disable_clocks(struct scpsys_domain *pd)
++{
++	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
++	pd->pcie_clocks_held = false;
++}
++
++static int mt6990_pcie_power_on(struct generic_pm_domain *genpd)
++{
++	struct scpsys_domain *pd = to_scpsys_domain(genpd);
++	int ret, rollback;
++
++	if (!pd->pcie_clocks_held) {
++		ret = clk_bulk_prepare_enable(pd->num_clks, pd->clks);
++		if (ret)
++			return ret;
++		pd->pcie_clocks_held = true;
++	}
++
++	ret = mt6990_pcie_hw_on(pd);
++	if (!ret)
++		return 0;
++
++	/* Retain the basic clock if power-off cannot be confirmed. */
++	rollback = mt6990_pcie_hw_off(pd);
++	if (rollback)
++		dev_err(pd->scpsys->dev, "%s: power-on rollback failed: %d\n",
++			pd->genpd.name, rollback);
++	else
++		mt6990_pcie_disable_clocks(pd);
++
++	return ret;
++}
++
++static int mt6990_pcie_power_off(struct generic_pm_domain *genpd)
++{
++	struct scpsys_domain *pd = to_scpsys_domain(genpd);
++	int ret, rollback;
++
++	if (!pd->pcie_clocks_held)
++		return 0;
++
++	ret = mt6990_pcie_hw_off(pd);
++	if (!ret) {
++		mt6990_pcie_disable_clocks(pd);
++		return 0;
++	}
++
++	/* genpd retains the on state. Restore it with the clocks held. */
++	rollback = mt6990_pcie_hw_on(pd);
++	if (rollback)
++		dev_err(pd->scpsys->dev, "%s: power-off rollback failed: %d\n",
++			pd->genpd.name, rollback);
++
++	return ret;
++}
++
++static const struct mt6990_pcie_data mt6990_pcie0 = {
++	.ops = { .power_on = mt6990_pcie_power_on, .power_off = mt6990_pcie_power_off },
++	.phy_ctl_offs = { 0xe74, 0xe78 },
++	.ana_mask = BIT(8),
++	.sleep_mask = BIT(11),
++};
++
++static const struct mt6990_pcie_data mt6990_pcie1 = {
++	.ops = { .power_on = mt6990_pcie_power_on, .power_off = mt6990_pcie_power_off },
++	.phy_ctl_offs = { 0xe64 },
++	.ana_mask = BIT(6),
++	.sleep_mask = BIT(0),
++	.sleep_in_pericfg = true,
++};
++
++static const struct mt6990_pcie_data mt6990_pcie2 = {
++	.ops = { .power_on = mt6990_pcie_power_on, .power_off = mt6990_pcie_power_off },
++	.phy_ctl_offs = { 0xe6c },
++	.ana_mask = BIT(7),
++	.sleep_mask = BIT(1),
++	.sleep_in_pericfg = true,
++};
++
+ static const struct scpsys_domain_data scpsys_domain_data_mt6990[] = {
+ 	[MT6990_POWER_DOMAIN_MSDC] = {
+ 		.name = "msdc",
+@@ -51,6 +309,39 @@ static const struct scpsys_domain_data s
+ 			BUS_PROT_WR_IGN(INFRA, BIT(28), 0x714, 0x718, 0x724),
+ 		},
+ 	},
++	[MT6990_POWER_DOMAIN_PCIE0] = {
++		.name = "pcie0",
++		.sta_mask = BIT(11),
++		.ctl_offs = 0xe70,
++		.pwr_sta_offs = 0xf38,
++		.pwr_sta2nd_offs = 0xf3c,
++		.sram_pdn_bits = BIT(8),
++		.sram_pdn_ack_bits = BIT(12),
++		.ops = &mt6990_pcie0.ops,
++		.caps = MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_WAIT_BOTH_OFF,
++	},
++	[MT6990_POWER_DOMAIN_PCIE1] = {
++		.name = "pcie1",
++		.sta_mask = BIT(9),
++		.ctl_offs = 0xe60,
++		.pwr_sta_offs = 0xf38,
++		.pwr_sta2nd_offs = 0xf3c,
++		.sram_pdn_bits = BIT(8),
++		.sram_pdn_ack_bits = BIT(12),
++		.ops = &mt6990_pcie1.ops,
++		.caps = MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_WAIT_BOTH_OFF,
++	},
++	[MT6990_POWER_DOMAIN_PCIE2] = {
++		.name = "pcie2",
++		.sta_mask = BIT(10),
++		.ctl_offs = 0xe68,
++		.pwr_sta_offs = 0xf38,
++		.pwr_sta2nd_offs = 0xf3c,
++		.sram_pdn_bits = BIT(8),
++		.sram_pdn_ack_bits = BIT(12),
++		.ops = &mt6990_pcie2.ops,
++		.caps = MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_WAIT_BOTH_OFF,
++	},
+ 	[MT6990_POWER_DOMAIN_XFI_TOP_0] = {
+ 		.name = "xfi_top_0",
+ 		.sta_mask = BIT(25),
+--- /dev/null
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains-private.h
+@@ -0,0 +1,43 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __MTK_PM_DOMAINS_PRIVATE_H
++#define __MTK_PM_DOMAINS_PRIVATE_H
++
++#include <linux/pm_domain.h>
++
++#include "mtk-pm-domains.h"
++
++#define MTK_POLL_DELAY_US		10
++#define MTK_POLL_TIMEOUT		USEC_PER_SEC
++
++#define PWR_RST_B_BIT			BIT(0)
++#define PWR_ISO_BIT			BIT(1)
++#define PWR_ON_BIT			BIT(2)
++#define PWR_ON_2ND_BIT			BIT(3)
++#define PWR_CLK_DIS_BIT			BIT(4)
++struct scpsys_domain {
++	struct generic_pm_domain genpd;
++	const struct scpsys_domain_data *data;
++	struct scpsys *scpsys;
++	int num_clks;
++	struct clk_bulk_data *clks;
++	int num_subsys_clks;
++	struct clk_bulk_data *subsys_clks;
++	struct regulator *supply;
++	bool pcie_clocks_held;
++};
++
++struct scpsys {
++	struct device *dev;
++	struct regmap *base;
++	const struct scpsys_soc_data *soc_data;
++	u8 bus_prot_index[BUS_PROT_BLOCK_COUNT];
++	struct regmap **bus_prot;
++	struct genpd_onecell_data pd_data;
++	struct generic_pm_domain *domains[];
++};
++
++#define to_scpsys_domain(gpd) container_of(gpd, struct scpsys_domain, genpd)
++
++int scpsys_domain_has_state(struct scpsys_domain *pd, bool on);
++
++#endif
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -16,6 +16,7 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/soc/mediatek/infracfg.h>
+ 
++#include "mtk-pm-domains-private.h"
+ #include "mt6735-pm-domains.h"
+ #include "mt6795-pm-domains.h"
+ #include "mt6893-pm-domains.h"
+@@ -28,14 +29,6 @@
+ #include "mt8195-pm-domains.h"
+ #include "mt8365-pm-domains.h"
+ 
+-#define MTK_POLL_DELAY_US		10
+-#define MTK_POLL_TIMEOUT		USEC_PER_SEC
+-
+-#define PWR_RST_B_BIT			BIT(0)
+-#define PWR_ISO_BIT			BIT(1)
+-#define PWR_ON_BIT			BIT(2)
+-#define PWR_ON_2ND_BIT			BIT(3)
+-#define PWR_CLK_DIS_BIT			BIT(4)
+ #define PWR_SRAM_CLKISO_BIT		BIT(5)
+ #define PWR_SRAM_ISOINT_B_BIT		BIT(6)
+ 
+@@ -45,30 +38,7 @@
+ #define PWR_RTFF_SAVE_FLAG		BIT(27)
+ #define PWR_RTFF_UFS_CLK_DIS		BIT(28)
+ 
+-struct scpsys_domain {
+-	struct generic_pm_domain genpd;
+-	const struct scpsys_domain_data *data;
+-	struct scpsys *scpsys;
+-	int num_clks;
+-	struct clk_bulk_data *clks;
+-	int num_subsys_clks;
+-	struct clk_bulk_data *subsys_clks;
+-	struct regulator *supply;
+-};
+-
+-struct scpsys {
+-	struct device *dev;
+-	struct regmap *base;
+-	const struct scpsys_soc_data *soc_data;
+-	u8 bus_prot_index[BUS_PROT_BLOCK_COUNT];
+-	struct regmap **bus_prot;
+-	struct genpd_onecell_data pd_data;
+-	struct generic_pm_domain *domains[];
+-};
+-
+-#define to_scpsys_domain(gpd) container_of(gpd, struct scpsys_domain, genpd)
+-
+-static int scpsys_domain_has_state(struct scpsys_domain *pd, bool on)
++int scpsys_domain_has_state(struct scpsys_domain *pd, bool on)
+ {
+ 	const struct scpsys_domain_data *data = pd->data;
+ 	unsigned int status, status2;
+@@ -618,6 +588,8 @@ generic_pm_domain *scpsys_add_one_domain
+ 	if (!pd)
+ 		return ERR_PTR(-ENOMEM);
+ 
++	pd->genpd.power_on = domain_data->ops ? domain_data->ops->power_on : scpsys_power_on;
++	pd->genpd.power_off = domain_data->ops ? domain_data->ops->power_off : scpsys_power_off;
+ 	pd->data = domain_data;
+ 	pd->scpsys = scpsys;
+ 
+@@ -689,7 +661,7 @@ generic_pm_domain *scpsys_add_one_domain
+ 			dev_warn(scpsys->dev,
+ 				 "%pOF: A default off power domain has been ON\n", node);
+ 	} else {
+-		ret = scpsys_power_on(&pd->genpd);
++		ret = pd->genpd.power_on(&pd->genpd);
+ 		if (ret < 0) {
+ 			dev_err(scpsys->dev, "%pOF: failed to power on domain: %d\n", node, ret);
+ 			goto err_put_subsys_clocks;
+@@ -711,9 +683,6 @@ generic_pm_domain *scpsys_add_one_domain
+ 	else
+ 		pd->genpd.name = pd->data->name;
+ 
+-	pd->genpd.power_off = scpsys_power_off;
+-	pd->genpd.power_on = scpsys_power_on;
+-
+ 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_ACTIVE_WAKEUP))
+ 		pd->genpd.flags |= GENPD_FLAG_ACTIVE_WAKEUP;
+ 
+@@ -801,7 +770,7 @@ static void scpsys_remove_one_domain(str
+ 			"failed to remove domain '%s' : %d - state may be inconsistent\n",
+ 			pd->genpd.name, ret);
+ 	if (scpsys_domain_is_on(pd))
+-		scpsys_power_off(&pd->genpd);
++		pd->genpd.power_off(&pd->genpd);
+ 
+ 	clk_bulk_put(pd->num_clks, pd->clks);
+ 	clk_bulk_put(pd->num_subsys_clks, pd->subsys_clks);
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.h
+@@ -127,6 +127,13 @@ enum scpsys_rtff_type {
+ 	SCPSYS_RTFF_TYPE_MAX
+ };
+ 
++struct generic_pm_domain;
++
++struct scpsys_domain_ops {
++	int (*power_on)(struct generic_pm_domain *domain);
++	int (*power_off)(struct generic_pm_domain *domain);
++};
++
+ struct scpsys_sram_bank_data {
+ 	u32 offset;
+ 	u32 ctl_mask;
+@@ -142,6 +149,7 @@ struct scpsys_sram_bank_data {
+  * @ctl_offs: The offset for main power control register.
+  * @sram_pdn_bits: The mask for sram power control bits.
+  * @sram_pdn_ack_bits: The mask for sram power control acked bits.
++ * @ops: Optional power sequence for domains with coupled hardware.
+  * @sram_banks: Optional separate SRAM bank register and sequence.
+  * @ext_buck_iso_offs: The offset for external buck isolation
+  * @ext_buck_iso_mask: The mask for external buck isolation
+@@ -155,6 +163,7 @@ struct scpsys_domain_data {
+ 	int ctl_offs;
+ 	u32 sram_pdn_bits;
+ 	u32 sram_pdn_ack_bits;
++	const struct scpsys_domain_ops *ops;
+ 	const struct scpsys_sram_bank_data *sram_banks;
+ 	int ext_buck_iso_offs;
+ 	u32 ext_buck_iso_mask;

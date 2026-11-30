@@ -5,8 +5,11 @@
  * Copyright (c) 2019 MediaTek Inc.
  */
 
+#include <dt-bindings/clock/mediatek,mt6990-imp-iic-wrap1.h>
 #include <dt-bindings/clock/mediatek,mt6990-pericfg-ao.h>
 #include <dt-bindings/clock/mediatek,mt6990-topckgen.h>
+#include <dt-bindings/clock/mediatek,mt6990-vlpcfg.h>
+#include <dt-bindings/clock/mediatek,mt6990-vlpcksys.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/power/mediatek,mt6990-power.h>
 
@@ -86,6 +89,11 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		chipid: syscon@8000000 {
+			compatible = "mediatek,mt6990-chipid", "syscon";
+			reg = <0 0x08000000 0 0x10>;
+		};
 
 		gic: interrupt-controller@c000000 {
 			compatible = "arm,gic-v3";
@@ -201,6 +209,123 @@
 			status = "disabled";
 		};
 
+		pcie0: pcie@11280000 {
+			compatible = "mediatek,mt6990-pcie0";
+			reg = <0 0x11280000 0 0x2000>;
+			ranges = <0x82000000 0 0x30000000 0 0x30000000 0 0x10000000>;
+			device_type = "pci";
+			reg-names = "pcie-mac";
+			interrupts = <GIC_SPI 288 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pericfg CLK_PERAO_PERI2PCIE0__TX>,
+				 <&vlpcfg CLK_VLPCFG_PCIE_TL_32K>,
+				 <&vlpcfg CLK_VLPCFG_PCIE_TL_26M>,
+				 <&vlpcfg CLK_VLPCFG_PCIE_TL_96M>,
+				 <&vlpcfg CLK_VLPCFG_PCIE_TL_ULPOSC>,
+				 <&vlpcfg CLK_VLPCFG_PCIE_REF_CK_26M>,
+				 <&vlpcfg CLK_VLPCFG_PCIE_AXI250>,
+				 <&vlpcfg CLK_VLPCFG_PCIE_SRAM_26M>,
+				 <&vlpcksys CLK_VLP_CK_TL_VLP_SEL>;
+			clock-names = "peri-tx", "tl-32k", "tl-26m", "tl-96m",
+				      "tl-ulposc", "ref-26m", "axi-250m",
+				      "sram-26m", "tl-vlp";
+			phys = <&pciephy0>;
+			phy-names = "pcie-phy";
+			power-domains = <&spm MT6990_POWER_DOMAIN_PCIE0>;
+			linux,pci-domain = <0>;
+			bus-range = <0x00 0xff>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc0 0>,
+					<0 0 0 2 &pcie_intc0 1>,
+					<0 0 0 3 &pcie_intc0 2>,
+					<0 0 0 4 &pcie_intc0 3>;
+			status = "disabled";
+
+			pcie_intc0: interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		pcie1: pcie@11288000 {
+			compatible = "mediatek,mt6990-pcie";
+			reg = <0 0x11288000 0 0x2000>;
+			ranges = <0x82000000 0 0x40000000 0 0x40000000 0 0x04000000>;
+			device_type = "pci";
+			reg-names = "pcie-mac";
+			interrupts = <GIC_SPI 278 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pericfg CLK_PERAO_PCIE_2LX1_TL>,
+				 <&pericfg CLK_PERAO_PCIE_2LX1_REF>,
+				 <&pericfg CLK_PERAO_PCIE_2LX1_AXI>,
+				 <&pericfg CLK_PERAO_PCIE_2LX1_AHB>,
+				 <&pericfg CLK_PERAO_PCIE_2LX1_26M>,
+				 <&topckgen CLK_TOP_TL_SEL>,
+				 <&topckgen CLK_TOP_PCIE_250M_SEL>;
+			clock-names = "tl", "ref", "axi", "ahb", "peri-26m",
+				      "tl-top", "axi-top";
+			phys = <&pciephy1>;
+			phy-names = "pcie-phy";
+			power-domains = <&spm MT6990_POWER_DOMAIN_PCIE1>;
+			linux,pci-domain = <1>;
+			bus-range = <0x00 0xff>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc1 0>,
+					<0 0 0 2 &pcie_intc1 1>,
+					<0 0 0 3 &pcie_intc1 2>,
+					<0 0 0 4 &pcie_intc1 3>;
+			status = "disabled";
+
+			pcie_intc1: interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
+		pcie2: pcie@11290000 {
+			compatible = "mediatek,mt6990-pcie";
+			reg = <0 0x11290000 0 0x2000>;
+			ranges = <0x82000000 0 0x44000000 0 0x44000000 0 0x04000000>;
+			device_type = "pci";
+			reg-names = "pcie-mac";
+			interrupts = <GIC_SPI 279 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pericfg CLK_PERAO_PCIE_2LX2_TL>,
+				 <&pericfg CLK_PERAO_PCIE_2LX2_REF>,
+				 <&pericfg CLK_PERAO_PCIE_2LX2_AXI>,
+				 <&pericfg CLK_PERAO_PCIE_2LX2_AHB>,
+				 <&pericfg CLK_PERAO_PCIE_2LX2_26M>,
+				 <&topckgen CLK_TOP_TL_SEL>,
+				 <&topckgen CLK_TOP_PCIE_250M_SEL>;
+			clock-names = "tl", "ref", "axi", "ahb", "peri-26m",
+				      "tl-top", "axi-top";
+			phys = <&pciephy2>;
+			phy-names = "pcie-phy";
+			power-domains = <&spm MT6990_POWER_DOMAIN_PCIE2>;
+			linux,pci-domain = <2>;
+			bus-range = <0x00 0xff>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc2 0>,
+					<0 0 0 2 &pcie_intc2 1>,
+					<0 0 0 3 &pcie_intc2 2>,
+					<0 0 0 4 &pcie_intc2 3>;
+			status = "disabled";
+
+			pcie_intc2: interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
 		sgmii0_pcs: pcs@11304000 {
 			compatible = "mediatek,mt6990-sgmii-pcs";
 			reg = <0 0x11304000 0 0x1000>;
@@ -229,6 +354,37 @@
 			status = "disabled";
 		};
 
+		pciephy0: phy@11310000 {
+			compatible = "mediatek,mt6990-pcie0-phy";
+			reg = <0 0x11310000 0 0x10000>;
+			reg-names = "sif";
+			#phy-cells = <0>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_PCIE0>;
+			mediatek,chipid = <&chipid>;
+			mediatek,scpsys = <&spm_regs>;
+			status = "disabled";
+		};
+
+		pciephy1: phy@11e00000 {
+			compatible = "mediatek,mt6990-pcie-phy";
+			reg = <0 0x11e00000 0 0x10000>;
+			reg-names = "sif";
+			#phy-cells = <0>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_PCIE1>;
+			mediatek,chipid = <&chipid>;
+			status = "disabled";
+		};
+
+		pciephy2: phy@11e20000 {
+			compatible = "mediatek,mt6990-pcie-phy";
+			reg = <0 0x11e20000 0 0x10000>;
+			reg-names = "sif";
+			#phy-cells = <0>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_PCIE2>;
+			mediatek,chipid = <&chipid>;
+			status = "disabled";
+		};
+
 		sgmii0_phy: phy@11e50000 {
 			compatible = "mediatek,mt6990-sgmii-phy";
 			reg = <0 0x11e50000 0 0x10000>;
@@ -244,6 +400,27 @@
 			clocks = <&xfi_pll>;
 			power-domains = <&spm MT6990_POWER_DOMAIN_XFI_PHY_1>;
 			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c2: i2c@11ed0000 {
+			compatible = "mediatek,mt6990-i2c";
+			reg = <0 0x11ed0000 0 0x1000>,
+			      <0 0x11300180 0 0x80>;
+			interrupts = <GIC_SPI 370 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap1 CLK_IMP_IIC_WRAP1_I2C2>,
+				 <&pericfg CLK_PERAO_AP_DMA_HCLK>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		imp_iic_wrap1: clock-controller@11ed2e00 {
+			compatible = "mediatek,mt6990-imp-iic-wrap1";
+			reg = <0 0x11ed2e00 0 0x4>;
+			#clock-cells = <1>;
 			status = "disabled";
 		};
 
@@ -274,6 +451,26 @@
 						 <&topckgen CLK_TOP_NETSYS_2X_SEL>;
 					clock-names = "netsys", "wedsys", "medsys", "net500",
 						      "net2x";
+					status = "disabled";
+				};
+
+				pcie1_pd: power-domain@d {
+					reg = <MT6990_POWER_DOMAIN_PCIE1>;
+					#power-domain-cells = <0>;
+					status = "disabled";
+				};
+
+				pcie2_pd: power-domain@e {
+					reg = <MT6990_POWER_DOMAIN_PCIE2>;
+					#power-domain-cells = <0>;
+					status = "disabled";
+				};
+
+				pcie0_pd: power-domain@f {
+					reg = <MT6990_POWER_DOMAIN_PCIE0>;
+					#power-domain-cells = <0>;
+					clocks = <&vlpcfg CLK_VLPCFG_PCIE_SRAM_26M>;
+					clock-names = "pcie0";
 					status = "disabled";
 				};
 
@@ -313,6 +510,26 @@
 					};
 				};
 			};
+		};
+
+		watchdog: watchdog@12007000 {
+			compatible = "mediatek,mt6990-wdt", "mediatek,mt6589-wdt";
+			reg = <0 0x12007000 0 0x1000>;
+			status = "disabled";
+		};
+
+		vlpcfg: clock-controller@1200c000 {
+			compatible = "mediatek,mt6990-vlpcfg";
+			reg = <0 0x1200c000 0 0x1000>;
+			#clock-cells = <1>;
+			status = "disabled";
+		};
+
+		vlpcksys: clock-controller@12013000 {
+			compatible = "mediatek,mt6990-vlpcksys";
+			reg = <0 0x12013000 0 0x1000>;
+			#clock-cells = <1>;
+			status = "disabled";
 		};
 
 		ethsys: syscon@15000000 {
