@@ -6,6 +6,7 @@
  */
 
 #include <dt-bindings/clock/mediatek,mt6990-pericfg-ao.h>
+#include <dt-bindings/clock/mediatek,mt6990-topckgen.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/power/mediatek,mt6990-power.h>
 
@@ -134,6 +135,13 @@
 			#clock-cells = <1>;
 		};
 
+		xfi_pll: clock-controller@10014000 {
+			compatible = "mediatek,mt6990-xfi-pll";
+			reg = <0 0x10014000 0 0x1000>;
+			#clock-cells = <0>;
+			status = "disabled";
+		};
+
 		uart0: serial@11002000 {
 			compatible = "mediatek,mt6990-uart", "mediatek,mt6577-uart";
 			reg = <0 0x11002000 0 0x1000>;
@@ -193,6 +201,52 @@
 			status = "disabled";
 		};
 
+		sgmii0_pcs: pcs@11304000 {
+			compatible = "mediatek,mt6990-sgmii-pcs";
+			reg = <0 0x11304000 0 0x1000>;
+			clocks = <&xfi_pll>,
+				 <&topckgen CLK_TOP_SGMII_0_SEL>,
+				 <&topckgen CLK_TOP_SGMII_SBUS_0_SEL>,
+				 <&topckgen CLK_TOP_USXGMII_SBUS_0_SEL>;
+			clock-names = "pll", "sgmii", "sgmii-bus", "usxgmii-bus";
+			phys = <&sgmii0_phy>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_SGMII_TOP_0>;
+			#pcs-cells = <0>;
+			status = "disabled";
+		};
+
+		sgmii1_pcs: pcs@11305000 {
+			compatible = "mediatek,mt6990-sgmii-pcs";
+			reg = <0 0x11305000 0 0x1000>;
+			clocks = <&xfi_pll>,
+				 <&topckgen CLK_TOP_SGMII_1_SEL>,
+				 <&topckgen CLK_TOP_SGMII_SBUS_1_SEL>,
+				 <&topckgen CLK_TOP_USXGMII_SBUS_1_SEL>;
+			clock-names = "pll", "sgmii", "sgmii-bus", "usxgmii-bus";
+			phys = <&sgmii1_phy>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_SGMII_TOP_1>;
+			#pcs-cells = <0>;
+			status = "disabled";
+		};
+
+		sgmii0_phy: phy@11e50000 {
+			compatible = "mediatek,mt6990-sgmii-phy";
+			reg = <0 0x11e50000 0 0x10000>;
+			clocks = <&xfi_pll>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_XFI_PHY_0>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		sgmii1_phy: phy@11e60000 {
+			compatible = "mediatek,mt6990-sgmii-phy";
+			reg = <0 0x11e60000 0 0x10000>;
+			clocks = <&xfi_pll>;
+			power-domains = <&spm MT6990_POWER_DOMAIN_XFI_PHY_1>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
 		spm_regs: syscon@12001000 {
 			compatible = "mediatek,mt6990-scpsys", "syscon", "simple-mfd";
 			reg = <0 0x12001000 0 0x1000>;
@@ -209,7 +263,75 @@
 					reg = <MT6990_POWER_DOMAIN_MSDC>;
 					#power-domain-cells = <0>;
 				};
+
+				netsys_pd: power-domain@9 {
+					reg = <MT6990_POWER_DOMAIN_NET>;
+					#power-domain-cells = <0>;
+					clocks = <&topckgen CLK_TOP_NETSYS_SEL>,
+						 <&topckgen CLK_TOP_NETSYS_WED_MCU_SEL>,
+						 <&topckgen CLK_TOP_NETSYS_MED_MCU_SEL>,
+						 <&topckgen CLK_TOP_NETSYS_500M_SEL>,
+						 <&topckgen CLK_TOP_NETSYS_2X_SEL>;
+					clock-names = "netsys", "wedsys", "medsys", "net500",
+						      "net2x";
+					status = "disabled";
+				};
+
+				xfi0_phy_pd: power-domain@11 {
+					reg = <MT6990_POWER_DOMAIN_XFI_PHY_0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+					status = "disabled";
+
+					power-domain@10 {
+						reg = <MT6990_POWER_DOMAIN_XFI_TOP_0>;
+						#power-domain-cells = <0>;
+					};
+
+					power-domain@14 {
+						reg = <MT6990_POWER_DOMAIN_SGMII_TOP_0>;
+						#power-domain-cells = <0>;
+					};
+				};
+
+				xfi1_phy_pd: power-domain@13 {
+					reg = <MT6990_POWER_DOMAIN_XFI_PHY_1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+					status = "disabled";
+
+					power-domain@12 {
+						reg = <MT6990_POWER_DOMAIN_XFI_TOP_1>;
+						#power-domain-cells = <0>;
+					};
+
+					power-domain@15 {
+						reg = <MT6990_POWER_DOMAIN_SGMII_TOP_1>;
+						#power-domain-cells = <0>;
+					};
+				};
 			};
+		};
+
+		ethsys: syscon@15000000 {
+			compatible = "mediatek,mt6990-ethsys", "syscon";
+			reg = <0 0x15000000 0 0x1000>;
+		};
+
+		eth: ethernet@15100000 {
+			compatible = "mediatek,mt6990-eth";
+			reg = <0 0x15100000 0 0x30000>;
+			interrupts = <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "fe0", "fe1", "fe2";
+			power-domains = <&spm MT6990_POWER_DOMAIN_NET>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			mediatek,ethsys = <&ethsys>;
+			status = "disabled";
 		};
 	};
 

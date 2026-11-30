@@ -1,0 +1,240 @@
+Subject: [PATCH] phy: mediatek: Add the MT6990 SGMII SerDes PHY
+
+Add a generic PHY provider for each MT6990 analog SerDes lane. Use the
+2500BASE-X settings from the NETSYS V2 path used by the Air Terminal 6.
+Keep the masked writes and minimum delays in order.
+
+The PHY core holds the per-lane power domain around power-on and
+power-off. Take the shared PLL clock before writing PHY registers and
+release it on power-off or on failure. The digital PCS consumer can
+hold its own PLL reference while setting up the digital side.
+
+The analog sequence comes from the MediaTek SGMII driver by Sean Wang,
+released under GPL version 2:
+https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/misc/mediatek/ethernet/mtk_sgmii.c#L145-L242
+
+---
+--- a/drivers/phy/mediatek/Kconfig
++++ b/drivers/phy/mediatek/Kconfig
+@@ -2,6 +2,18 @@
+ #
+ # Phy drivers for Mediatek devices
+ #
++config PHY_MTK_MT6990_SGMII
++	tristate "MediaTek MT6990 SGMII SerDes PHY"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on OF && COMMON_CLK
++	select GENERIC_PHY
++	select REGMAP_MMIO
++	help
++	  Support the Ethernet SerDes PHY lanes on MediaTek MT6990.
++	  The driver configures the analog lane for 2500BASE-X operation
++	  and holds a reference to the shared XFI PLL. The corresponding
++	  PCS controller handles digital link configuration separately.
++
+ config PHY_MTK_PCIE
+ 	tristate "MediaTek PCIe-PHY Driver"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/phy/mediatek/Makefile
++++ b/drivers/phy/mediatek/Makefile
+@@ -4,6 +4,7 @@
+ #
+ 
+ obj-$(CONFIG_PHY_MTK_DP)		+= phy-mtk-dp.o
++obj-$(CONFIG_PHY_MTK_MT6990_SGMII)	+= phy-mtk-mt6990-sgmii.o
+ obj-$(CONFIG_PHY_MTK_PCIE)		+= phy-mtk-pcie.o
+ obj-$(CONFIG_PHY_MTK_TPHY)		+= phy-mtk-tphy.o
+ obj-$(CONFIG_PHY_MTK_UFS)		+= phy-mtk-ufs.o
+--- /dev/null
++++ b/drivers/phy/mediatek/phy-mtk-mt6990-sgmii.c
+@@ -0,0 +1,190 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MT6990 SGMII SerDes PHY
++ *
++ * The analog settings are based on the MediaTek SGMII driver.
++ * Copyright (c) 2018-2019 MediaTek Inc.
++ */
++
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/limits.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/phy.h>
++#include <linux/phy/phy.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++
++struct mt6990_sgmii_phy {
++	struct clk *pll;
++	struct regmap *regmap;
++};
++
++struct mt6990_sgmii_step {
++	u16 reg;
++	u32 mask;
++	u32 value;
++	u16 delay_us;
++};
++
++/* NETSYS V2 analog sequence for 2500BASE-X, in hardware order. */
++static const struct mt6990_sgmii_step mt6990_sgmii_2500basex[] = {
++	{ 0x00f4, BIT(0), BIT(0), 0 },
++	{ 0x00f4, BIT(5), BIT(5), 0 },
++	{ 0x0030, GENMASK(31, 10), 0x3 << 10, 0 },
++	{ 0x00f8, GENMASK(8, 0), 0x09c, 0 },
++	{ 0x00f8, GENMASK(25, 16), 0x09c << 16, 0 },
++	{ 0x0070, GENMASK(26, 24), 0x2 << 24, 0 },
++	{ 0x3080, GENMASK(5, 4), 0x2 << 4, 0 },
++	{ 0x3028, GENMASK(17, 0), 0x08a01, 0 },
++	{ 0x302c, GENMASK(17, 0), 0x0a884, 0 },
++	{ 0x3024, GENMASK(20, 8), 0x0830 << 8, 0 },
++	{ 0x3014, GENMASK(15, 8), 0x50 << 8, 0 },
++	{ 0x3018, GENMASK(15, 8), 0x28 << 8, 0 },
++	{ 0x301c, GENMASK(15, 8), 0x50 << 8, 0 },
++	{ 0x00ec, GENMASK(28, 17), 0x249 << 17, 0 },
++	{ 0x2230, GENMASK(23, 20), 0, 0 },
++	{ 0x223c, U32_MAX, 0x14000000, 0 },
++	{ 0x2240, U32_MAX, 0x14000000, 0 },
++	{ 0x2244, U32_MAX, 0x14000000, 0 },
++	{ 0x2248, U32_MAX, 0x14000000, 0 },
++	{ 0x50f8, GENMASK(31, 16), 0x0055 << 16, 0 },
++	{ 0x30f8, GENMASK(31, 20), 0xfffU << 20, 0 },
++	{ 0x90d0, GENMASK(3, 0), 0x7, 0 },
++	{ 0x0070, BIT(15), BIT(15), 0 },
++	{ 0x0070, BIT(14), BIT(14), 150 },
++	{ 0x0070, BIT(0), BIT(0), 0 },
++	{ 0x0070, BIT(8), BIT(8), 0 },
++	{ 0x0070, GENMASK(13, 10), 0, 0 },
++	{ 0x0070, BIT(4), BIT(4), 10 },
++	{ 0x0070, BIT(4), 0, 10 },
++	{ 0x0070, GENMASK(17, 16), 0x1 << 16, 0 },
++	{ 0x0070, BIT(4), BIT(4), 10 },
++	{ 0x0070, BIT(4), 0, 1000 },
++	{ 0x3080, GENMASK(5, 4), 0x3 << 4, 0 },
++	{ 0x00f4, BIT(5), 0, 0 },
++	{ 0x3040, GENMASK(29, 28), 0x3 << 28, 0 },
++};
++
++static int mt6990_sgmii_power_on(struct phy *phy)
++{
++	struct mt6990_sgmii_phy *lane = phy_get_drvdata(phy);
++	unsigned int i;
++	int ret;
++
++	ret = clk_prepare_enable(lane->pll);
++	if (ret)
++		return ret;
++
++	/* The consumer configures the digital PCS before powering the PHY. */
++	for (i = 0; i < ARRAY_SIZE(mt6990_sgmii_2500basex); i++) {
++		const struct mt6990_sgmii_step *step = &mt6990_sgmii_2500basex[i];
++
++		ret = regmap_update_bits(lane->regmap, step->reg, step->mask,
++					 step->value);
++		if (ret) {
++			clk_disable_unprepare(lane->pll);
++			return ret;
++		}
++
++		if (step->delay_us)
++			fsleep(step->delay_us);
++	}
++
++	return 0;
++}
++
++static int mt6990_sgmii_power_off(struct phy *phy)
++{
++	struct mt6990_sgmii_phy *lane = phy_get_drvdata(phy);
++
++	clk_disable_unprepare(lane->pll);
++
++	return 0;
++}
++
++static int mt6990_sgmii_set_mode(struct phy *phy, enum phy_mode mode,
++				int submode)
++{
++	if (mode != PHY_MODE_ETHERNET || submode != PHY_INTERFACE_MODE_2500BASEX)
++		return -EOPNOTSUPP;
++
++	return 0;
++}
++
++static const struct phy_ops mt6990_sgmii_ops = {
++	.power_on = mt6990_sgmii_power_on,
++	.power_off = mt6990_sgmii_power_off,
++	.set_mode = mt6990_sgmii_set_mode,
++	.owner = THIS_MODULE,
++};
++
++static const struct regmap_config mt6990_sgmii_regmap_config = {
++	.reg_bits = 32,
++	.val_bits = 32,
++	.reg_stride = 4,
++	.max_register = 0xfffc,
++};
++
++static int mt6990_sgmii_phy_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct phy_provider *provider;
++	struct mt6990_sgmii_phy *lane;
++	void __iomem *base;
++	struct phy *phy;
++	int ret;
++
++	lane = devm_kzalloc(dev, sizeof(*lane), GFP_KERNEL);
++	if (!lane)
++		return -ENOMEM;
++
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++
++	lane->regmap = devm_regmap_init_mmio(dev, base, &mt6990_sgmii_regmap_config);
++	if (IS_ERR(lane->regmap))
++		return PTR_ERR(lane->regmap);
++
++	lane->pll = devm_clk_get(dev, NULL);
++	if (IS_ERR(lane->pll))
++		return dev_err_probe(dev, PTR_ERR(lane->pll), "failed to get XFI PLL\n");
++
++	/* Generic PHY takes a runtime PM reference while the lane is in use. */
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	phy = devm_phy_create(dev, NULL, &mt6990_sgmii_ops);
++	if (IS_ERR(phy))
++		return PTR_ERR(phy);
++
++	phy_set_drvdata(phy, lane);
++	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
++
++	return PTR_ERR_OR_ZERO(provider);
++}
++
++static const struct of_device_id mt6990_sgmii_phy_of_match[] = {
++	{ .compatible = "mediatek,mt6990-sgmii-phy" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6990_sgmii_phy_of_match);
++
++static struct platform_driver mt6990_sgmii_phy_driver = {
++	.probe = mt6990_sgmii_phy_probe,
++	.driver = {
++		.name = "mt6990-sgmii-phy",
++		.of_match_table = mt6990_sgmii_phy_of_match,
++	},
++};
++module_platform_driver(mt6990_sgmii_phy_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6990 SGMII SerDes PHY");
++MODULE_LICENSE("GPL");

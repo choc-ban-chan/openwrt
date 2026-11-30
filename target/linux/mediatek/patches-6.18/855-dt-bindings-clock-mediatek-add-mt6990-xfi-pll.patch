@@ -1,0 +1,68 @@
+Subject: [PATCH] dt-bindings: clock: mediatek: Add the MT6990 XFI PLL
+
+The MT6990 XFI PLL exposes one clock gate shared by the SerDes lanes.
+It uses a single register window and has no reset specified in the
+stock device tree. Keep the MT7988 specifier and reset requirements.
+
+---
+--- a/Documentation/devicetree/bindings/clock/mediatek,mt7988-xfi-pll.yaml
++++ b/Documentation/devicetree/bindings/clock/mediatek,mt7988-xfi-pll.yaml
+@@ -4,18 +4,21 @@
+ $id: http://devicetree.org/schemas/clock/mediatek,mt7988-xfi-pll.yaml#
+ $schema: http://devicetree.org/meta-schemas/core.yaml#
+ 
+-title: MediaTek MT7988 XFI PLL Clock Controller
++title: MediaTek XFI PLL Clock Controller
+ 
+ maintainers:
+   - Daniel Golle <daniel@makrotopia.org>
+ 
+ description:
+-  The MediaTek XFI PLL controller provides the 156.25MHz clock for the
+-  Ethernet SerDes PHY from the 40MHz top_xtal clock.
++  The MT7988 XFI PLL provides the 156.25 MHz clock for Ethernet SerDes
++  PHYs from the 40 MHz top_xtal clock. The MT6990 XFI PLL exposes one
++  enable control shared by both Ethernet SerDes lanes.
+ 
+ properties:
+   compatible:
+-    const: mediatek,mt7988-xfi-pll
++    enum:
++      - mediatek,mt6990-xfi-pll
++      - mediatek,mt7988-xfi-pll
+ 
+   reg:
+     maxItems: 1
+@@ -24,14 +27,30 @@ properties:
+     maxItems: 1
+ 
+   '#clock-cells':
+-    const: 1
++    enum: [0, 1]
+ 
+ required:
+   - compatible
+   - reg
+-  - resets
+   - '#clock-cells'
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: mediatek,mt6990-xfi-pll
++    then:
++      properties:
++        resets: false
++        '#clock-cells':
++          const: 0
++    else:
++      properties:
++        '#clock-cells':
++          const: 1
++      required:
++        - resets
++
+ additionalProperties: false
+ 
+ examples:

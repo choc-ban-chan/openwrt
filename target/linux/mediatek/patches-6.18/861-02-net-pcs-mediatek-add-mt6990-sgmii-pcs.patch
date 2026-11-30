@@ -1,0 +1,260 @@
+Subject: [PATCH] net: pcs: mediatek: Add the MT6990 SGMII PCS
+
+Register the digital PCS via the firmware node PCS provider API.
+Prepare the lane's power domain and clocks, configure forced
+2500BASE-X, and start its analog PHY. Release the resources in
+reverse order on failure or when the PCS is disabled.
+
+The digital register settings come from the GPL version 2 MediaTek
+SGMII driver by Sean Wang:
+https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/misc/mediatek/ethernet/mtk_sgmii.c#L128-L143
+https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/misc/mediatek/ethernet/mtk_sgmii.c#L762-L824
+
+---
+--- a/drivers/net/pcs/Kconfig
++++ b/drivers/net/pcs/Kconfig
+@@ -24,6 +24,20 @@ config PCS_LYNX
+ 	  This module provides helpers to phylink for managing the Lynx PCS
+ 	  which is part of the Layerscape and QorIQ Ethernet SERDES.
+ 
++config PCS_MTK_MT6990
++	tristate "MediaTek MT6990 SGMII PCS"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on OF && COMMON_CLK
++	select FWNODE_PCS
++	select GENERIC_PHY
++	select PHYLINK
++	select REGMAP_MMIO
++	help
++	  Support the digital Ethernet PCS found on MediaTek MT6990.
++	  This driver supports fixed 2500BASE-X links and controls the
++	  clock and power resources for each PCS. It uses the separate
++	  MediaTek SerDes PHY driver for analog configuration.
++
+ config PCS_MTK_LYNXI
+ 	tristate
+ 	select PHY_COMMON_PROPS
+--- a/drivers/net/pcs/Makefile
++++ b/drivers/net/pcs/Makefile
+@@ -10,3 +10,4 @@ obj-$(CONFIG_PCS_LYNX)		+= pcs-lynx.o
+ obj-$(CONFIG_PCS_MTK_LYNXI)	+= pcs-mtk-lynxi.o
+ obj-$(CONFIG_PCS_MTK_USXGMII)	+= pcs-mtk-usxgmii.o
+ obj-$(CONFIG_PCS_RZN1_MIIC)	+= pcs-rzn1-miic.o
++obj-$(CONFIG_PCS_MTK_MT6990)	+= pcs-mtk-mt6990.o
+--- /dev/null
++++ b/drivers/net/pcs/pcs-mtk-mt6990.c
+@@ -0,0 +1,214 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* MT6990 SGMII PCS
++ *
++ * Settings based on the MediaTek SGMII driver by Sean Wang.
++ * Copyright (c) 2018-2019 MediaTek Inc.
++ */
++
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/err.h>
++#include <linux/mii.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pcs/pcs-provider.h>
++#include <linux/phy/phy.h>
++#include <linux/phylink.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++
++#define MT6990_PCS_CONTROL		0x000
++#define MT6990_PCS_LINK			(BMSR_LSTATUS << 16)
++#define MT6990_PCS_MODE			0x020
++#define MT6990_PCS_MODE_2500BASEX	0x31120009
++#define MT6990_PCS_SETUP		0x024
++#define MT6990_PCS_SETUP_2500BASEX	0x001000fa
++#define MT6990_PCS_QPHY_CTRL		0x0e8
++#define MT6990_PCS_QPHY_PWD		BIT(4)
++#define MT6990_PCS_SPEED		0x128
++#define MT6990_PCS_SPEED_MASK		GENMASK(3, 2)
++#define MT6990_PCS_SPEED_3125M		BIT(2)
++
++struct mt6990_pcs {
++	struct phylink_pcs pcs;
++	struct device *dev;
++	struct regmap *regmap;
++	struct phy *phy;
++	struct clk_bulk_data clks[4];
++	bool active;
++};
++
++static int mt6990_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
++			     phy_interface_t interface,
++			     const unsigned long *advertising, bool permit_pause)
++{
++	struct mt6990_pcs *mpcs = container_of(pcs, struct mt6990_pcs, pcs);
++	struct regmap *map = mpcs->regmap;
++	int ret;
++
++	if (interface != PHY_INTERFACE_MODE_2500BASEX ||
++	    neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED)
++		return -EOPNOTSUPP;
++
++	if (mpcs->active)
++		return 0;
++
++	ret = pm_runtime_resume_and_get(mpcs->dev);
++	if (ret < 0)
++		return ret;
++
++	ret = clk_bulk_prepare_enable(ARRAY_SIZE(mpcs->clks), mpcs->clks);
++	if (ret)
++		goto put_pm;
++
++	ret = phy_init(mpcs->phy);
++	if (ret)
++		goto disable_clks;
++
++	ret = phy_set_mode_ext(mpcs->phy, PHY_MODE_ETHERNET, interface);
++	if (ret)
++		goto exit_phy;
++
++	regmap_write_bits(map, MT6990_PCS_SPEED, MT6990_PCS_SPEED_MASK,
++			  MT6990_PCS_SPEED_3125M);
++	regmap_write_bits(map, MT6990_PCS_CONTROL, BMCR_ANENABLE, 0);
++	regmap_write(map, MT6990_PCS_MODE, MT6990_PCS_MODE_2500BASEX);
++	regmap_write_bits(map, MT6990_PCS_QPHY_CTRL, MT6990_PCS_QPHY_PWD, 0);
++	regmap_write(map, MT6990_PCS_SETUP, MT6990_PCS_SETUP_2500BASEX);
++	regmap_write_bits(map, MT6990_PCS_QPHY_CTRL, MT6990_PCS_QPHY_PWD, 0);
++
++	ret = phy_power_on(mpcs->phy);
++	if (ret)
++		goto power_down_qphy;
++
++	mpcs->active = true;
++	return 0;
++
++power_down_qphy:
++	regmap_write_bits(map, MT6990_PCS_QPHY_CTRL, MT6990_PCS_QPHY_PWD,
++			  MT6990_PCS_QPHY_PWD);
++exit_phy:
++	phy_exit(mpcs->phy);
++disable_clks:
++	clk_bulk_disable_unprepare(ARRAY_SIZE(mpcs->clks), mpcs->clks);
++put_pm:
++	pm_runtime_put_sync(mpcs->dev);
++
++	return ret;
++}
++
++static void mt6990_pcs_disable(struct phylink_pcs *pcs)
++{
++	struct mt6990_pcs *mpcs = container_of(pcs, struct mt6990_pcs, pcs);
++
++	if (!mpcs->active)
++		return;
++
++	mpcs->active = false;
++	regmap_write_bits(mpcs->regmap, MT6990_PCS_QPHY_CTRL, MT6990_PCS_QPHY_PWD,
++			  MT6990_PCS_QPHY_PWD);
++	phy_power_off(mpcs->phy);
++	phy_exit(mpcs->phy);
++	clk_bulk_disable_unprepare(ARRAY_SIZE(mpcs->clks), mpcs->clks);
++	pm_runtime_put_sync(mpcs->dev);
++}
++
++static void mt6990_pcs_get_state(struct phylink_pcs *pcs, unsigned int neg_mode,
++				 struct phylink_link_state *state)
++{
++	struct mt6990_pcs *mpcs = container_of(pcs, struct mt6990_pcs, pcs);
++	u32 control;
++
++	state->link = mpcs->active &&
++		      !regmap_read(mpcs->regmap, MT6990_PCS_CONTROL, &control) &&
++		      (control & MT6990_PCS_LINK);
++	if (state->link) {
++		state->speed = SPEED_2500;
++		state->duplex = DUPLEX_FULL;
++	}
++}
++
++static unsigned int mt6990_pcs_inband_caps(struct phylink_pcs *pcs,
++					   phy_interface_t interface)
++{
++	return interface == PHY_INTERFACE_MODE_2500BASEX ? LINK_INBAND_DISABLE : 0;
++}
++
++static const struct phylink_pcs_ops mt6990_pcs_ops = {
++	.pcs_config = mt6990_pcs_config,
++	.pcs_disable = mt6990_pcs_disable,
++	.pcs_get_state = mt6990_pcs_get_state,
++	.pcs_inband_caps = mt6990_pcs_inband_caps,
++};
++
++static const struct regmap_config mt6990_pcs_regmap_config = {
++	.reg_bits = 32,
++	.val_bits = 32,
++	.reg_stride = 4,
++	.max_register = 0xffc,
++};
++
++static int mt6990_pcs_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct fwnode_pcs_provider *provider;
++	struct mt6990_pcs *mpcs;
++	void __iomem *base;
++	int ret;
++
++	mpcs = devm_kzalloc(dev, sizeof(*mpcs), GFP_KERNEL);
++	if (!mpcs)
++		return -ENOMEM;
++
++	mpcs->dev = dev;
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++
++	mpcs->regmap = devm_regmap_init_mmio(dev, base, &mt6990_pcs_regmap_config);
++	if (IS_ERR(mpcs->regmap))
++		return PTR_ERR(mpcs->regmap);
++
++	mpcs->clks[0].id = "pll";
++	mpcs->clks[1].id = "sgmii";
++	mpcs->clks[2].id = "sgmii-bus";
++	mpcs->clks[3].id = "usxgmii-bus";
++	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(mpcs->clks), mpcs->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get PCS clocks\n");
++
++	mpcs->phy = devm_phy_get(dev, NULL);
++	if (IS_ERR(mpcs->phy))
++		return dev_err_probe(dev, PTR_ERR(mpcs->phy), "failed to get SerDes PHY\n");
++
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	mpcs->pcs.ops = &mt6990_pcs_ops;
++	__set_bit(PHY_INTERFACE_MODE_2500BASEX, mpcs->pcs.supported_interfaces);
++
++	provider = devm_fwnode_pcs_add_provider(dev, dev_fwnode(dev),
++						fwnode_pcs_simple_xlate, &mpcs->pcs);
++	return PTR_ERR_OR_ZERO(provider);
++}
++
++static const struct of_device_id mt6990_pcs_of_match[] = {
++	{ .compatible = "mediatek,mt6990-sgmii-pcs" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6990_pcs_of_match);
++
++static struct platform_driver mt6990_pcs_driver = {
++	.probe = mt6990_pcs_probe,
++	.driver = {
++		.name = "mt6990-sgmii-pcs",
++		.of_match_table = mt6990_pcs_of_match,
++	},
++};
++module_platform_driver(mt6990_pcs_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6990 SGMII PCS");
++MODULE_LICENSE("GPL");

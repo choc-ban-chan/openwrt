@@ -1,0 +1,96 @@
+Subject: [PATCH] clk: mediatek: Add the MT6990 XFI PLL gate
+
+Both Ethernet SerDes lanes share the XFI PLL enable bit. Register a
+single gate so the PLL stays on while either lane is in use.
+
+The GPL version 2 MediaTek Ethernet source describes the enable bit.
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/misc/mediatek/ethernet/mtk_eth_soc.h#L990-L991
+
+---
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -403,6 +403,15 @@ config COMMON_CLK_MT6990_APMIXEDSYS
+ 	  these PLLs to supply the CPU, storage and network
+ 	  controllers through its muxes and dividers.
+ 
++config COMMON_CLK_MT6990_XFI_PLL
++	tristate "XFI PLL gate for MediaTek MT6990"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	help
++	  This driver controls the PLL enable bit shared by the two
++	  MT6990 Ethernet SerDes lanes. It keeps the PLL enabled until
++	  both lanes release their clock references. The PLL rate remains
++	  under hardware control.
++
+ config COMMON_CLK_MT7622
+ 	tristate "Clock driver for MediaTek MT7622"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -54,6 +54,7 @@ obj-$(CONFIG_COMMON_CLK_MT2712_VENCSYS)
+ obj-$(CONFIG_COMMON_CLK_MT6990_PERICFG_AO) += clk-mt6990-pericfg-ao.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_APMIXEDSYS) += clk-mt6990-apmixedsys.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_TOPCKGEN) += clk-mt6990-topckgen.o
++obj-$(CONFIG_COMMON_CLK_MT6990_XFI_PLL) += clk-mt6990-xfi-pll.o
+ obj-$(CONFIG_COMMON_CLK_MT7622) += clk-mt7622-apmixedsys.o clk-mt7622.o \
+ 				   clk-mt7622-infracfg.o
+ obj-$(CONFIG_COMMON_CLK_MT7622_ETHSYS) += clk-mt7622-eth.o
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6990-xfi-pll.c
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * XFI PLL gate for MediaTek MT6990
++ *
++ * Register data from the MediaTek Ethernet driver.
++ * Copyright (C) 2021 MediaTek Inc.
++ */
++
++#include <linux/clk-provider.h>
++#include <linux/err.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++#define MT6990_XFI_PLL_CTRL	0x008
++#define MT6990_XFI_PLL_EN_BIT	31
++
++static int mt6990_xfi_pll_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct clk_hw *hw;
++	void __iomem *base;
++
++	base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(base))
++		return PTR_ERR(base);
++
++	/* Both lanes use the same gate. The PLL rate is not configurable here. */
++	hw = devm_clk_hw_register_gate(dev, "mt6990-xfi-pll", NULL, 0,
++				      base + MT6990_XFI_PLL_CTRL,
++				      MT6990_XFI_PLL_EN_BIT, 0, NULL);
++	if (IS_ERR(hw))
++		return PTR_ERR(hw);
++
++	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, hw);
++}
++
++static const struct of_device_id mt6990_xfi_pll_of_match[] = {
++	{ .compatible = "mediatek,mt6990-xfi-pll" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6990_xfi_pll_of_match);
++
++static struct platform_driver mt6990_xfi_pll_driver = {
++	.probe = mt6990_xfi_pll_probe,
++	.driver = {
++		.name = "mt6990-xfi-pll",
++		.of_match_table = mt6990_xfi_pll_of_match,
++	},
++};
++module_platform_driver(mt6990_xfi_pll_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6990 XFI PLL gate");
++MODULE_LICENSE("GPL");

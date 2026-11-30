@@ -1,0 +1,82 @@
+Subject: [PATCH] dt-bindings: net: Add the MT6990 SGMII PCS
+
+Define one PCS for each MT6990 lane. The PCS has its own register
+window and power domain. Associate it with the lane's analog PHY
+and the shared XFI PLL.
+
+--- /dev/null
++++ b/Documentation/devicetree/bindings/net/pcs/mediatek,mt6990-sgmii-pcs.yaml
+@@ -0,0 +1,73 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/net/pcs/mediatek,mt6990-sgmii-pcs.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6990 SGMII PCS
++
++maintainers:
++  - linux-mediatek@lists.infradead.org
++
++description:
++  The MT6990 has one digital SGMII PCS per SerDes lane. The PCS controls
++  the serial Ethernet protocol and has a separate analog PHY.
++
++properties:
++  compatible:
++    const: mediatek,mt6990-sgmii-pcs
++
++  reg:
++    maxItems: 1
++
++  clocks:
++    items:
++      - description: Shared XFI PLL
++      - description: SGMII lane clock
++      - description: SGMII bus clock
++      - description: USXGMII bus clock
++
++  clock-names:
++    items:
++      - const: pll
++      - const: sgmii
++      - const: sgmii-bus
++      - const: usxgmii-bus
++
++  phys:
++    maxItems: 1
++
++  power-domains:
++    maxItems: 1
++
++  '#pcs-cells':
++    const: 0
++
++required:
++  - compatible
++  - reg
++  - clocks
++  - clock-names
++  - phys
++  - power-domains
++  - '#pcs-cells'
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/clock/mediatek,mt6990-topckgen.h>
++    #include <dt-bindings/power/mediatek,mt6990-power.h>
++
++    pcs@11304000 {
++        compatible = "mediatek,mt6990-sgmii-pcs";
++        reg = <0x11304000 0x1000>;
++        clocks = <&xfi_pll>,
++                 <&topckgen CLK_TOP_SGMII_0_SEL>,
++                 <&topckgen CLK_TOP_SGMII_SBUS_0_SEL>,
++                 <&topckgen CLK_TOP_USXGMII_SBUS_0_SEL>;
++        clock-names = "pll", "sgmii", "sgmii-bus", "usxgmii-bus";
++        phys = <&sgmii0_phy>;
++        power-domains = <&spm MT6990_POWER_DOMAIN_SGMII_TOP_0>;
++        #pcs-cells = <0>;
++    };
