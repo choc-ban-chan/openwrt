@@ -1,0 +1,36 @@
+Subject: [PATCH] pmdomain: mediatek: add MT6990 USB domains
+
+Add the host and PHY domains. The host domain also controls SRAM and
+an INFRACFG protection bit.
+
+---
+--- a/drivers/pmdomain/mediatek/mt6990-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mt6990-pm-domains.c
+@@ -309,6 +309,27 @@ static const struct scpsys_domain_data s
+ 			BUS_PROT_WR_IGN(INFRA, BIT(28), 0x714, 0x718, 0x724),
+ 		},
+ 	},
++	[MT6990_POWER_DOMAIN_SSUSB_TOP] = {
++		.name = "ssusb_top",
++		.sta_mask = BIT(18),
++		.ctl_offs = 0xe54,
++		.pwr_sta_offs = 0xf38,
++		.pwr_sta2nd_offs = 0xf3c,
++		.sram_pdn_bits = BIT(8),
++		.sram_pdn_ack_bits = BIT(12),
++		.caps = MTK_SCPD_WAIT_BOTH_OFF | MTK_SCPD_PWR_OFF_PRIMARY_FIRST,
++		.bp_cfg = {
++			BUS_PROT_WR_IGN(INFRA, BIT(9), 0x2a8, 0x2ac, 0x258),
++		},
++	},
++	[MT6990_POWER_DOMAIN_SSUSB_PHY] = {
++		.name = "ssusb_phy",
++		.sta_mask = BIT(19),
++		.ctl_offs = 0xe58,
++		.pwr_sta_offs = 0xf38,
++		.pwr_sta2nd_offs = 0xf3c,
++		.caps = MTK_SCPD_WAIT_BOTH_OFF | MTK_SCPD_PWR_OFF_PRIMARY_FIRST,
++	},
+ 	[MT6990_POWER_DOMAIN_PCIE0] = {
+ 		.name = "pcie0",
+ 		.sta_mask = BIT(11),

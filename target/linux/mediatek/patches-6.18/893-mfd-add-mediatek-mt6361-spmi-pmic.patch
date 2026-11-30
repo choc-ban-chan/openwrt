@@ -1,0 +1,109 @@
+Subject: [PATCH] mfd: Add a core driver for the MediaTek MT6361
+
+Use the shared SPMI extended register bus for the 16-bit register
+space. Verify the vendor ID before registering the regulator function.
+
+The chip ID and register layout come from the GPL version 2 vendor
+driver by Gene Chen at MediaTek.
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/mfd/mt6361.c#L92-L119
+
+---
+--- a/drivers/mfd/Kconfig
++++ b/drivers/mfd/Kconfig
+@@ -1117,6 +1117,17 @@ config MFD_MT6360
+ 	  PMIC part includes 2-channel BUCKs and 2-channel LDOs
+ 	  LDO part includes 4-channel LDOs
+ 
++config MFD_MT6361
++	tristate "MediaTek MT6361 SPMI PMIC"
++	depends on SPMI && OF
++	select MFD_CORE
++	select REGMAP_SPMI
++	help
++	  Enable the core driver for the MediaTek MT6361 PMIC. The core
++	  provides register access over SPMI and registers the function
++	  devices for the PMIC. Enable REGULATOR_MT6361 to use LDO27.
++	  If built as a module, it will be called mt6361-core.
++
+ config MFD_MT6370
+ 	tristate "MediaTek MT6370 SubPMIC"
+ 	select MFD_CORE
+--- a/drivers/mfd/Makefile
++++ b/drivers/mfd/Makefile
+@@ -186,6 +186,7 @@ obj-$(CONFIG_MFD_MAX8998)	+= max8998.o m
+ obj-$(CONFIG_MFD_MP2629)	+= mp2629.o
+ 
+ obj-$(CONFIG_MFD_MT6360)	+= mt6360-core.o
++obj-$(CONFIG_MFD_MT6361)	+= mt6361-core.o
+ obj-$(CONFIG_MFD_MT6370)	+= mt6370.o
+ mt6397-objs			:= mt6397-core.o mt6397-irq.o mt6358-irq.o
+ obj-$(CONFIG_MFD_MT6397)	+= mt6397.o
+--- /dev/null
++++ b/drivers/mfd/mt6361-core.c
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: GPL-2.0-only
++//
++// Copyright (c) 2021 MediaTek Inc.
++
++#include <linux/bits.h>
++#include <linux/device.h>
++#include <linux/kernel.h>
++#include <linux/mfd/core.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/spmi.h>
++
++#define MT6361_TOP_INFO1		0x00
++#define MT6361_VENDOR_MASK		GENMASK(7, 4)
++#define MT6361_VENDOR_ID		0x70
++
++static const struct regmap_config mt6361_regmap_config = {
++	.reg_bits = 16,
++	.val_bits = 8,
++	.max_register = 0xaff,
++};
++
++static const struct mfd_cell mt6361_cells[] = {
++	{ .name = "mt6361-regulator" },
++};
++
++static int mt6361_probe(struct spmi_device *sdev)
++{
++	struct device *dev = &sdev->dev;
++	struct regmap *map;
++	unsigned int id;
++	int ret;
++
++	map = devm_regmap_init_spmi_ext(sdev, &mt6361_regmap_config);
++	if (IS_ERR(map))
++		return dev_err_probe(dev, PTR_ERR(map), "failed to initialize regmap\n");
++
++	ret = regmap_read(map, MT6361_TOP_INFO1, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read PMIC ID\n");
++
++	if ((id & MT6361_VENDOR_MASK) != MT6361_VENDOR_ID)
++		return dev_err_probe(dev, -ENODEV, "unexpected PMIC ID %#x\n", id);
++
++	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, mt6361_cells,
++				    ARRAY_SIZE(mt6361_cells), NULL, 0, NULL);
++}
++
++static const struct of_device_id mt6361_of_match[] = {
++	{ .compatible = "mediatek,mt6361" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6361_of_match);
++
++static struct spmi_driver mt6361_driver = {
++	.probe = mt6361_probe,
++	.driver = {
++		.name = "mt6361",
++		.of_match_table = mt6361_of_match,
++	},
++};
++module_spmi_driver(mt6361_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6361 SPMI PMIC driver");
++MODULE_LICENSE("GPL");

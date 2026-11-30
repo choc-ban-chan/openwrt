@@ -1,0 +1,222 @@
+Subject: [PATCH] phy: mediatek: Apply MT6990 USB PHY calibration
+
+Read one optional factory trim word per port. Program the USB2 current
+and termination trims or the USB3 impedance and bias trims at init and
+power-on. A zero field leaves the corresponding register unchanged.
+
+Use the register layout from the GPL version 2 MediaTek driver
+(Copyright (c) 2018 MediaTek Inc.).
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/phy/mediatek/phy-mtk-xsphy.c#L1393-L1416
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/phy/mediatek/phy-mtk-xsphy.c#L1484-L1502
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/phy/mediatek/phy-mtk-xsphy.c#L1594-L1626
+
+---
+--- a/drivers/phy/mediatek/phy-mtk-xsphy.c
++++ b/drivers/phy/mediatek/phy-mtk-xsphy.c
+@@ -13,10 +13,14 @@
+ #include <linux/iopoll.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
++#include <linux/nvmem-consumer.h>
++#include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
++#include <linux/slab.h>
+ 
+ #include "phy-mtk-io.h"
+ 
+@@ -78,6 +82,21 @@
+ #define SSPXTP_PHYA_LN_14	((SSPXTP_SIFSLV_PHYA_LN) + 0x014)
+ #define RG_XTP_LN0_RX_IMPSEL		GENMASK(4, 0)
+ 
++#define XSP_MT6990_U2_INTR_REG		(SSUSB_SIFSLV_U2PHY_COM + 0x030)
++#define XSP_MT6990_U2_INTR_MASK		GENMASK(29, 24)
++#define XSP_MT6990_U2_TERM_REG		(SSUSB_SIFSLV_U2PHY_COM + 0x034)
++#define XSP_MT6990_U2_TERM_MASK		GENMASK(11, 8)
++#define XSP_MT6990_U3_TX_REG		(SSPXTP_SIFSLV_PHYA_LN + 0x058)
++#define XSP_MT6990_U3_TX_PMOS_MASK	GENMASK(5, 1)
++#define XSP_MT6990_U3_TX_NMOS_MASK	GENMASK(10, 6)
++
++#define MT6990_FUSE_U2_INTR		GENMASK(5, 0)
++#define MT6990_FUSE_U2_TERM		GENMASK(11, 8)
++#define MT6990_FUSE_U3_RX		GENMASK(3, 0)
++#define MT6990_FUSE_U3_TX_PMOS		GENMASK(8, 4)
++#define MT6990_FUSE_U3_TX_NMOS		GENMASK(13, 9)
++#define MT6990_FUSE_U3_BIAS		GENMASK(18, 14)
++
+ #define XSP_REF_CLK		26	/* MHZ */
+ #define XSP_SLEW_RATE_COEF	17
+ #define XSP_SR_COEF_DIVISOR	1000
+@@ -99,6 +118,7 @@ struct xsphy_instance {
+ 	struct regmap *type_sw;
+ 	u32 type_sw_reg;
+ 	u32 type_sw_index;
++	u32 calibration;
+ 	/* only for HQA test */
+ 	int efuse_intr;
+ 	int efuse_tx_imp;
+@@ -109,11 +129,17 @@ struct xsphy_instance {
+ 	int eye_term;
+ };
+ 
++enum xsphy_variant {
++	XSPHY_GENERIC,
++	XSPHY_MT6990,
++};
++
+ struct mtk_xsphy {
+ 	struct device *dev;
+ 	void __iomem *glb_base;	/* only shared u3 sif */
+ 	struct xsphy_instance **phys;
+ 	int nphys;
++	enum xsphy_variant variant;
+ 	int src_ref_clk; /* MHZ, reference clock for slew rate calibrate */
+ 	int src_coef;    /* coefficient for slew rate calibrate */
+ };
+@@ -281,12 +307,70 @@ static void phy_parse_property(struct mt
+ 	}
+ }
+ 
++static int mt6990_xsphy_read_calibration(struct xsphy_instance *inst)
++{
++	struct device *dev = &inst->phy->dev;
++	u32 raw;
++	int ret;
++
++	if (!device_property_present(dev, "nvmem-cells"))
++		return 0;
++
++	ret = nvmem_cell_read_u32(dev, "calibration", &raw);
++	if (!ret)
++		inst->calibration = le32_to_cpu((__force __le32)raw);
++
++	return ret;
++}
++
++static void mt6990_xsphy_apply_calibration(struct mtk_xsphy *xsphy, struct xsphy_instance *inst)
++{
++	void __iomem *base = inst->port_base;
++	u32 data = inst->calibration;
++	u32 intr, term, bias, tx_pmos, tx_nmos, rx;
++
++	/* A zero field leaves that part of the PHY at its hardware default. */
++	switch (inst->type) {
++	case PHY_TYPE_USB2:
++		intr = FIELD_GET(MT6990_FUSE_U2_INTR, data);
++		term = FIELD_GET(MT6990_FUSE_U2_TERM, data);
++		if (intr)
++			mtk_phy_update_field(base + XSP_MT6990_U2_INTR_REG,
++					     XSP_MT6990_U2_INTR_MASK, intr);
++		if (term)
++			mtk_phy_update_field(base + XSP_MT6990_U2_TERM_REG,
++					     XSP_MT6990_U2_TERM_MASK, term);
++		break;
++	case PHY_TYPE_USB3:
++		bias = FIELD_GET(MT6990_FUSE_U3_BIAS, data);
++		tx_pmos = FIELD_GET(MT6990_FUSE_U3_TX_PMOS, data);
++		tx_nmos = FIELD_GET(MT6990_FUSE_U3_TX_NMOS, data);
++		rx = FIELD_GET(MT6990_FUSE_U3_RX, data);
++
++		if (bias)
++			mtk_phy_update_field(xsphy->glb_base + SSPXTP_PHYA_GLB_00,
++					     RG_XTP_GLB_BIAS_INTR_CTRL, bias);
++		if (tx_pmos)
++			mtk_phy_update_field(base + XSP_MT6990_U3_TX_REG,
++					     XSP_MT6990_U3_TX_PMOS_MASK, tx_pmos);
++		if (tx_nmos)
++			mtk_phy_update_field(base + XSP_MT6990_U3_TX_REG,
++					     XSP_MT6990_U3_TX_NMOS_MASK, tx_nmos);
++		if (rx)
++			mtk_phy_update_field(base + SSPXTP_PHYA_LN_14,
++					     RG_XTP_LN0_RX_IMPSEL, rx);
++		break;
++	}
++}
++
+ static void u2_phy_props_set(struct mtk_xsphy *xsphy,
+ 			     struct xsphy_instance *inst)
+ {
+ 	void __iomem *pbase = inst->port_base;
+ 
+-	if (inst->efuse_intr)
++	if (xsphy->variant == XSPHY_MT6990)
++		mt6990_xsphy_apply_calibration(xsphy, inst);
++	else if (inst->efuse_intr)
+ 		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_INTR_CAL,
+ 				     inst->efuse_intr);
+ 
+@@ -298,7 +382,7 @@ static void u2_phy_props_set(struct mtk_
+ 		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_VRT_SEL,
+ 				     inst->eye_vrt);
+ 
+-	if (inst->eye_term)
++	if (inst->eye_term && xsphy->variant != XSPHY_MT6990)
+ 		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_TERM_SEL,
+ 				     inst->eye_term);
+ }
+@@ -308,6 +392,11 @@ static void u3_phy_props_set(struct mtk_
+ {
+ 	void __iomem *pbase = inst->port_base;
+ 
++	if (xsphy->variant == XSPHY_MT6990) {
++		mt6990_xsphy_apply_calibration(xsphy, inst);
++		return;
++	}
++
+ 	if (inst->efuse_intr)
+ 		mtk_phy_update_field(xsphy->glb_base + SSPXTP_PHYA_GLB_00,
+ 				     RG_XTP_GLB_BIAS_INTR_CTRL, inst->efuse_intr);
+@@ -420,6 +509,9 @@ static int mtk_phy_power_on(struct phy *
+ 		u2_phy_slew_rate_calibrate(xsphy, inst);
+ 	}
+ 
++	if (xsphy->variant == XSPHY_MT6990)
++		mt6990_xsphy_apply_calibration(xsphy, inst);
++
+ 	return 0;
+ }
+ 
+@@ -486,6 +578,9 @@ static struct phy *mtk_phy_xlate(struct
+ 		return ERR_PTR(-EINVAL);
+ 	}
+ 
++	if (xsphy->variant == XSPHY_MT6990 && inst->type == PHY_TYPE_USB3 && !xsphy->glb_base)
++		return ERR_PTR(-EINVAL);
++
+ 	phy_parse_property(xsphy, inst);
+ 	phy_type_set(inst);
+ 
+@@ -502,6 +597,7 @@ static const struct phy_ops mtk_xsphy_op
+ };
+ 
+ static const struct of_device_id mtk_xsphy_id_table[] = {
++	{ .compatible = "mediatek,mt6990-xsphy", .data = (void *)XSPHY_MT6990 },
+ 	{ .compatible = "mediatek,xsphy", },
+ 	{ },
+ };
+@@ -528,6 +624,7 @@ static int mtk_xsphy_probe(struct platfo
+ 		return -ENOMEM;
+ 
+ 	xsphy->dev = dev;
++	xsphy->variant = (uintptr_t)device_get_match_data(dev);
+ 	platform_set_drvdata(pdev, xsphy);
+ 
+ 	glb_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+@@ -590,6 +687,13 @@ static int mtk_xsphy_probe(struct platfo
+ 			return PTR_ERR(inst->ref_clk);
+ 		}
+ 
++		if (xsphy->variant == XSPHY_MT6990) {
++			retval = mt6990_xsphy_read_calibration(inst);
++			if (retval)
++				return dev_err_probe(dev, retval,
++						     "failed to read PHY calibration\n");
++		}
++
+ 		retval = phy_type_syscon_get(inst, child_np);
+ 		if (retval)
+ 			return retval;

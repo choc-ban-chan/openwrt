@@ -1,0 +1,155 @@
+Subject: [PATCH] nvmem: Add MT6990 firmware USB calibration provider
+
+Use the firmware DevInfo tag for the USB calibration words. Validate
+the declared payload before copying the two words. Expose only those
+eight bytes through a read-only NVMEM provider.
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/kernel/src-scrubbed/drivers/nvmem/mtk-devinfo.c#L23-L107
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/dts/mediatek/mt6990.dtsi#L4395-L4401
+
+---
+--- a/drivers/nvmem/Kconfig
++++ b/drivers/nvmem/Kconfig
+@@ -239,6 +239,17 @@ config NVMEM_MTK_EFUSE
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called efuse-mtk.
+ 
++config NVMEM_MTK_MT6990_DEVINFO
++	tristate "MediaTek MT6990 firmware USB calibration"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on OF
++	select NVMEM_LAYOUTS
++	help
++	  Expose the USB PHY factory calibration words passed by the
++	  firmware on MediaTek MT6990 in a read-only NVMEM provider.
++	  Enable this if the board description references that provider.
++	  If built as a module, it will be called mtk-mt6990-devinfo.
++
+ config NVMEM_MXS_OCOTP
+ 	tristate "Freescale MXS On-Chip OTP Memory Support"
+ 	depends on ARCH_MXS || COMPILE_TEST
+--- a/drivers/nvmem/Makefile
++++ b/drivers/nvmem/Makefile
+@@ -50,6 +50,7 @@ obj-$(CONFIG_NVMEM_MICROCHIP_OTPC)	+= nv
+ nvmem-microchip-otpc-y			:= microchip-otpc.o
+ obj-$(CONFIG_NVMEM_MTK_EFUSE)		+= nvmem_mtk-efuse.o
+ nvmem_mtk-efuse-y			:= mtk-efuse.o
++obj-$(CONFIG_NVMEM_MTK_MT6990_DEVINFO)	+= mtk-mt6990-devinfo.o
+ obj-$(CONFIG_NVMEM_MXS_OCOTP)		+= nvmem-mxs-ocotp.o
+ nvmem-mxs-ocotp-y			:= mxs-ocotp.o
+ obj-$(CONFIG_NVMEM_NINTENDO_OTP)	+= nvmem-nintendo-otp.o
+--- /dev/null
++++ b/drivers/nvmem/mtk-mt6990-devinfo.c
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * USB calibration from the MediaTek MT6990 firmware DevInfo handoff.
++ * DevInfo tag format based on the MediaTek source.
++ * Copyright (c) 2020 MediaTek Inc.
++ */
++
++#include <linux/device.h>
++#include <linux/module.h>
++#include <linux/nvmem-provider.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
++
++#define MT6990_USB_CALIBRATION_OFFSET	0x288
++#define MT6990_USB_CALIBRATION_SIZE	(2 * sizeof(__le32))
++
++struct mt6990_devinfo {
++	u8 calibration[MT6990_USB_CALIBRATION_SIZE];
++};
++
++static int mt6990_devinfo_extract(const void *tag, size_t len,
++				   struct mt6990_devinfo *data)
++{
++	const size_t word_size = sizeof(__le32);
++	size_t calibration_end = MT6990_USB_CALIBRATION_OFFSET + sizeof(data->calibration);
++	u32 words;
++
++	if (!tag)
++		return -ENODATA;
++	if (len < word_size)
++		return -EINVAL;
++
++	/* The first word counts the payload words that follow it. */
++	words = get_unaligned_le32(tag);
++	if (words > (len - word_size) / word_size)
++		return -EINVAL;
++	if (words < calibration_end / word_size)
++		return -ENODATA;
++
++	memcpy(data->calibration, (const u8 *)tag + word_size + MT6990_USB_CALIBRATION_OFFSET,
++	       sizeof(data->calibration));
++
++	return 0;
++}
++
++static int mt6990_devinfo_read(void *context, unsigned int offset,
++				void *val, size_t bytes)
++{
++	struct mt6990_devinfo *data = context;
++
++	if (offset > sizeof(data->calibration) ||
++	    bytes > sizeof(data->calibration) - offset)
++		return -EINVAL;
++
++	memcpy(val, data->calibration + offset, bytes);
++
++	return 0;
++}
++
++static int mt6990_devinfo_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct nvmem_config config = {
++		.dev = dev,
++		.name = "mt6990-usb-calibration",
++		.id = NVMEM_DEVID_AUTO,
++		.type = NVMEM_TYPE_OTP,
++		.read_only = true,
++		.root_only = true,
++		.size = MT6990_USB_CALIBRATION_SIZE,
++		.word_size = 1,
++		.stride = 1,
++		.reg_read = mt6990_devinfo_read,
++	};
++	struct mt6990_devinfo *data;
++	const void *tag;
++	int len = 0, ret;
++
++	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++
++	tag = of_get_property(of_chosen, "atag,devinfo", &len);
++
++	ret = mt6990_devinfo_extract(tag, len, data);
++	if (ret)
++		return dev_err_probe(dev, ret, "USB calibration unavailable in firmware DevInfo\n");
++
++	config.priv = data;
++
++	return PTR_ERR_OR_ZERO(devm_nvmem_register(dev, &config));
++}
++
++static const struct of_device_id mt6990_devinfo_match[] = {
++	{ .compatible = "mediatek,mt6990-usb-calibration" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6990_devinfo_match);
++
++static struct platform_driver mt6990_devinfo_driver = {
++	.probe = mt6990_devinfo_probe,
++	.driver = {
++		.name = "mtk-mt6990-devinfo",
++		.of_match_table = mt6990_devinfo_match,
++	},
++};
++module_platform_driver(mt6990_devinfo_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6990 firmware USB calibration data");
++MODULE_LICENSE("GPL");

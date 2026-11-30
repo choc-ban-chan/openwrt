@@ -1,0 +1,62 @@
+Subject: [PATCH] dt-bindings: spmi: mediatek: Add MT6990 PMIF
+
+Describe the two VLP clocks required by the MT6990 PMIC arbiter.
+Keep the three-clock layout for the existing compatibles.
+
+---
+--- a/Documentation/devicetree/bindings/spmi/mtk,spmi-mtk-pmif.yaml
++++ b/Documentation/devicetree/bindings/spmi/mtk,spmi-mtk-pmif.yaml
+@@ -15,12 +15,35 @@ description: |+
+ 
+ allOf:
+   - $ref: spmi.yaml
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: mediatek,mt6990-spmi
++    then:
++      properties:
++        clocks:
++          maxItems: 2
++        clock-names:
++          items:
++            - const: vlp_pmif_clk_mux
++            - const: vlp_spmimst_m_clk_mux
++    else:
++      properties:
++        clocks:
++          minItems: 3
++        clock-names:
++          items:
++            - const: pmif_sys_ck
++            - const: pmif_tmr_ck
++            - const: spmimst_clk_mux
+ 
+ properties:
+   compatible:
+     oneOf:
+       - enum:
+           - mediatek,mt6873-spmi
++          - mediatek,mt6990-spmi
+           - mediatek,mt8195-spmi
+       - items:
+           - enum:
+@@ -37,14 +60,12 @@ properties:
+       - const: spmimst
+ 
+   clocks:
+-    minItems: 3
++    minItems: 2
+     maxItems: 3
+ 
+   clock-names:
+-    items:
+-      - const: pmif_sys_ck
+-      - const: pmif_tmr_ck
+-      - const: spmimst_clk_mux
++    minItems: 2
++    maxItems: 3
+ 
+   assigned-clocks:
+     maxItems: 1
