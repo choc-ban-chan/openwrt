@@ -1,0 +1,25 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: clock: mediatek: add MT6990 VLP selector IDs
+
+Keep the MediaTek selector IDs for PWRAP (1), SPMI (5) and the PCIe
+transaction layer (16).
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- /dev/null
++++ b/include/dt-bindings/clock/mediatek,mt6990-vlpcksys.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#ifndef _DT_BINDINGS_CLK_MT6990_VLPCKSYS_H
++#define _DT_BINDINGS_CLK_MT6990_VLPCKSYS_H
++
++#define CLK_VLP_CK_PWRAP_ULPOSC_SEL	1
++#define CLK_VLP_CK_SPMI_M_MST_SEL	5
++#define CLK_VLP_CK_TL_VLP_SEL	16
++
++#endif

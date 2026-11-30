@@ -1,0 +1,150 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] clk: mediatek: register the MT6990 VLP clock muxes
+
+Register the PWRAP, SPMI and PCIe transaction-layer muxes. The first two
+supply PMIF. Size the clock table for the highest selector ID and retain
+the parent encodings from the MediaTek clock tables.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -393,6 +393,16 @@ config COMMON_CLK_MT6990_VLPCFG
+ 	  transaction layer, reference, AXI and SRAM clocks
+ 	  for the first PCIe controller.
+ 
++config COMMON_CLK_MT6990_VLPCKSYS
++	bool "VLP clock selector for MediaTek MT6990"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	select COMMON_CLK_MT6990_TOPCKGEN
++	help
++	  Register the low-power clock selector that supplies the
++	  PCIe transaction layer on MediaTek MT6990. The selector
++	  takes its source clocks from the MT6990 top clock generator
++	  and the on-board low-frequency clock.
++
+ config COMMON_CLK_MT6990_TOPCKGEN
+ 	bool "Top clock generator for MediaTek MT6990"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -55,6 +55,7 @@ obj-$(CONFIG_COMMON_CLK_MT6990_PERICFG_A
+ obj-$(CONFIG_COMMON_CLK_MT6990_APMIXEDSYS) += clk-mt6990-apmixedsys.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_TOPCKGEN) += clk-mt6990-topckgen.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_VLPCFG) += clk-mt6990-vlpcfg.o
++obj-$(CONFIG_COMMON_CLK_MT6990_VLPCKSYS) += clk-mt6990-vlpcksys.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_XFI_PLL) += clk-mt6990-xfi-pll.o
+ obj-$(CONFIG_COMMON_CLK_MT7622) += clk-mt7622-apmixedsys.o clk-mt7622.o \
+ 				   clk-mt7622-infracfg.o
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6990-vlpcksys.c
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#include <dt-bindings/clock/mediatek,mt6990-vlpcksys.h>
++#include <linux/clk-provider.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++#include "clk-mtk.h"
++#include "clk-mux.h"
++
++static DEFINE_SPINLOCK(mt6990_vlpcksys_lock);
++
++static const char * const vlp_pwrap_ulposc_parents[] = {
++	"tck_26m_mx9_ck",
++	"osc_d10",
++	"osc_d7",
++	"osc_d8",
++	"osc_d16",
++	"mainpll_d7_d8",
++};
++
++static const char * const vlp_spmi_m_parents[] = {
++	"tck_26m_mx9_ck",
++	"f26m_d2",
++	"osc_d8",
++	"osc_d10",
++	"osc_d16",
++	"osc_d7",
++	"clkrtc",
++	"mainpll_d7_d8",
++	"mainpll_d5_d8",
++};
++
++/* The clock source for hardware selector 8 is unconfirmed. */
++static const u8 vlp_spmi_m_parent_indices[] = { 0, 1, 2, 3, 4, 5, 6, 7, 9 };
++
++static const char * const vlp_tl_parents[] = {
++	"tck_26m_mx9_ck",
++	"osc_d10",
++	"clk32k",
++	"mainpll_d6_d4",
++	"mainpll_d4_d4",
++	"mainpll_d6_d2",
++	"mainpll_d5_d2",
++	"mainpll_d4_d2",
++};
++
++static const struct mtk_mux mt6990_vlp_muxes[] = {
++	MUX_CLR_SET_UPD(CLK_VLP_CK_PWRAP_ULPOSC_SEL, "vlp_pwrap_ulposc_sel",
++			vlp_pwrap_ulposc_parents,
++			0x008, 0x00c, 0x010, 8, 3, 0x004, 1),
++	GATE_CLR_SET_UPD_FLAGS_INDEXED(CLK_VLP_CK_SPMI_M_MST_SEL, "vlp_spmi_m_sel",
++				       vlp_spmi_m_parents, vlp_spmi_m_parent_indices,
++				       0x014, 0x018, 0x01c, 8, 4, 0, 0x004, 5,
++				       CLK_SET_RATE_PARENT, mtk_mux_clr_set_upd_ops),
++	MUX_CLR_SET_UPD(CLK_VLP_CK_TL_VLP_SEL, "vlp_tl_vlp_sel", vlp_tl_parents,
++			0x044, 0x048, 0x04c, 0, 3, 0x004, 18),
++};
++
++static int clk_mt6990_vlpcksys_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct clk_hw_onecell_data *clk_data;
++	int ret;
++
++	/* Keep the hardware's clock IDs, including unimplemented slots. */
++	clk_data = mtk_alloc_clk_data(CLK_VLP_CK_TL_VLP_SEL + 1);
++	if (!clk_data)
++		return -ENOMEM;
++
++	ret = mtk_clk_register_muxes(dev, mt6990_vlp_muxes,
++				     ARRAY_SIZE(mt6990_vlp_muxes), dev->of_node,
++				     &mt6990_vlpcksys_lock, clk_data);
++	if (ret)
++		goto free_clk_data;
++
++	ret = of_clk_add_hw_provider(dev->of_node, of_clk_hw_onecell_get,
++				     clk_data);
++	if (ret)
++		goto unregister_muxes;
++
++	return 0;
++
++unregister_muxes:
++	mtk_clk_unregister_muxes(mt6990_vlp_muxes, ARRAY_SIZE(mt6990_vlp_muxes),
++				 clk_data);
++free_clk_data:
++	mtk_free_clk_data(clk_data);
++	return ret;
++}
++
++static const struct of_device_id clk_mt6990_vlpcksys_of_match[] = {
++	{ .compatible = "mediatek,mt6990-vlpcksys" },
++	{ }
++};
++
++static struct platform_driver clk_mt6990_vlpcksys_driver = {
++	.probe = clk_mt6990_vlpcksys_probe,
++	.driver = {
++		.name = "clk-mt6990-vlpcksys",
++		.of_match_table = clk_mt6990_vlpcksys_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(clk_mt6990_vlpcksys_driver);
