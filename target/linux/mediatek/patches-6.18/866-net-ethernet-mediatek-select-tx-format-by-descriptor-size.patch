@@ -1,0 +1,54 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] net: ethernet: mediatek: Select TX format by descriptor size
+
+MT6990 uses v2 TX descriptors with the original RX format. Select the
+TX layout from the descriptor size in the SoC data. Keep the v1 path
+constant on MT7621.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -1394,6 +1394,15 @@ static void mtk_dma_ring_free(struct mtk
+ 		dma_free_coherent(eth->dma_dev, size, dma_ring, dma_handle);
+ }
+ 
++static inline bool mtk_uses_tx_desc_v2(const struct mtk_eth *eth)
++{
++	const struct mtk_soc_data *soc = eth->soc;
++
++	/* MT7621 builds use only the original TX descriptor format. */
++	return !IS_ENABLED(CONFIG_SOC_MT7621) &&
++	       soc->tx.desc_shift == const_ilog2(sizeof(struct mtk_tx_dma_v2));
++}
++
+ /* the qdma core needs scratch memory to be setup */
+ static int mtk_init_fq_dma(struct mtk_eth *eth)
+ {
+@@ -1439,7 +1448,7 @@ static int mtk_init_fq_dma(struct mtk_et
+ 				txd->txd3 |= TX_DMA_PREP_ADDR64(dma_addr + i * MTK_QDMA_PAGE_SIZE);
+ 
+ 			txd->txd4 = 0;
+-			if (mtk_is_netsys_v2_or_greater(eth)) {
++			if (mtk_uses_tx_desc_v2(eth)) {
+ 				txd->txd5 = 0;
+ 				txd->txd6 = 0;
+ 				txd->txd7 = 0;
+@@ -1635,7 +1644,7 @@ static void mtk_tx_set_dma_desc(struct n
+ 	struct mtk_mac *mac = netdev_priv(dev);
+ 	struct mtk_eth *eth = mac->hw;
+ 
+-	if (mtk_is_netsys_v2_or_greater(eth))
++	if (mtk_uses_tx_desc_v2(eth))
+ 		mtk_tx_set_dma_desc_v2(dev, txd, info);
+ 	else
+ 		mtk_tx_set_dma_desc_v1(dev, txd, info);
+@@ -2941,7 +2950,7 @@ static int mtk_tx_alloc(struct mtk_eth *
+ 		txd->txd2 = next_ptr;
+ 		txd->txd3 = TX_DMA_LS0 | TX_DMA_OWNER_CPU;
+ 		txd->txd4 = 0;
+-		if (mtk_is_netsys_v2_or_greater(eth)) {
++		if (mtk_uses_tx_desc_v2(eth)) {
+ 			txd->txd5 = 0;
+ 			txd->txd6 = 0;
+ 			txd->txd7 = 0;
