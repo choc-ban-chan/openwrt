@@ -1,0 +1,38 @@
+Subject: [PATCH] dt-bindings: net: wireless: mt76: describe the MT7996 radio variant
+
+Allow PCI device 14c3:7990 to identify a fixed four-chain
+radio assembly for the 2.4 GHz, 5 GHz and 6 GHz bands.
+
+---
+--- a/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
+@@ -27,6 +27,15 @@ properties:
+       - mediatek,mt7622-wmac
+       - mediatek,mt7981-wmac
+       - mediatek,mt7986-wmac
++      - pci14c3,7990
++
++  mediatek,radio-variant:
++    $ref: /schemas/types.yaml#/definitions/string
++    enum: [mt7996-444]
++    description:
++      Fixed radio assembly connected to the primary PCI function.
++      mt7996-444 identifies an MT7996 assembly with four transmit paths
++      on each of the 2.4 GHz, 5 GHz and 6 GHz bands.
+ 
+   reg:
+     minItems: 1
+@@ -222,6 +231,13 @@ required:
+ allOf:
+   - $ref: ieee80211.yaml#
+   - if:
++      required:
++        - mediatek,radio-variant
++    then:
++      properties:
++        compatible:
++          const: pci14c3,7990
++  - if:
+       properties:
+         compatible:
+           contains:
