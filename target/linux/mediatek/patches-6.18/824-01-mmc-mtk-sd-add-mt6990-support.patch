@@ -1,0 +1,35 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] mmc: mtk-sd: add MT6990 match data
+
+Use the top register window, 12-bit divider and 36-bit DMA addressing
+on MT6990. The tuning parameters follow MediaTek's MT6990 driver.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -691,11 +691,24 @@ static const struct mtk_mmc_compatible m
+ 	.support_new_rx = true,
+ };
+ 
++static const struct mtk_mmc_compatible mt6990_compat = {
++	.clk_div_bits = 12,
++	.needs_top_base = true,
++	.pad_tune_reg = MSDC_PAD_TUNE0,
++	.async_fifo = true,
++	.data_tune = true,
++	.busy_check = true,
++	.stop_clk_fix = true,
++	.enhance_rx = true,
++	.support_64g = true,
++};
++
+ static const struct of_device_id msdc_of_ids[] = {
+ 	{ .compatible = "mediatek,mt2701-mmc", .data = &mt2701_compat},
+ 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
+ 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
+ 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
++	{ .compatible = "mediatek,mt6990-mmc", .data = &mt6990_compat},
+ 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
+ 	{ .compatible = "mediatek,mt7622-mmc", .data = &mt7622_compat},
+ 	{ .compatible = "mediatek,mt7986-mmc", .data = &mt7986_compat},

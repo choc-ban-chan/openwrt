@@ -1,0 +1,120 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: clock: mediatek: add MT6990 peripheral gates
+
+MT6990 PERICFG supplies peripheral clocks through three banks of gates.
+It has no reset cells. Keep the hardware clock IDs.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/clock/mediatek,pericfg.yaml
++++ b/Documentation/devicetree/bindings/clock/mediatek,pericfg.yaml
+@@ -16,6 +16,7 @@ description:
+ properties:
+   compatible:
+     oneOf:
++      - const: mediatek,mt6990-pericfg-ao
+       - items:
+           - enum:
+               - mediatek,mt2701-pericfg
+@@ -52,6 +53,17 @@ required:
+   - compatible
+   - reg
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: mediatek,mt6990-pericfg-ao
++    then:
++      properties:
++        '#reset-cells': false
++      required:
++        - '#clock-cells'
++
+ additionalProperties: false
+ 
+ examples:
+--- /dev/null
++++ b/include/dt-bindings/clock/mediatek,mt6990-pericfg-ao.h
+@@ -0,0 +1,81 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#ifndef _DT_BINDINGS_CLK_MT6990_PERICFG_AO_H
++#define _DT_BINDINGS_CLK_MT6990_PERICFG_AO_H
++
++#define CLK_PERAO_UART0	0
++#define CLK_PERAO_UART1	1
++#define CLK_PERAO_UART2	2
++#define CLK_PERAO_UART3	3
++#define CLK_PERAO_UARTHUB_PCLK	4
++#define CLK_PERAO_UARTHUB	5
++#define CLK_PERAO_SPI0_BCLK	6
++#define CLK_PERAO_SPI1_BCLK	7
++#define CLK_PERAO_SPI2_BCLK	8
++#define CLK_PERAO_SPI3_BCLK	9
++#define CLK_PERAO_SPIS_BCLK	10
++#define CLK_PERAO_SPI0_HCLK	11
++#define CLK_PERAO_SPI1_HCLK	12
++#define CLK_PERAO_SPI2_HCLK	13
++#define CLK_PERAO_SPI3_HCLK	14
++#define CLK_PERAO_SPIS_HCLK	15
++#define CLK_PERAO_I2C_SLAVE	16
++#define CLK_PERAO_DISP_PWM_BCLK	17
++#define CLK_PERAO_FLASHIFLASH_CLK	18
++#define CLK_PERAO_FLASHIF_BCLK	19
++#define CLK_PERAO_FLASHIF_AXI_CLK	20
++#define CLK_PERAO_FLASHIF_DRAM_CLK	21
++#define CLK_PERAO_MSDC1_SRC	22
++#define CLK_PERAO_MSDC1_HCLK	23
++#define CLK_PERAO_MSDC50_SCAN	24
++#define CLK_PERAO_MSDC50_HCLK	25
++#define CLK_PERAO_MSDC0_AHB_SLAVE	26
++#define CLK_PERAO_MSDC0_AXI_MASTER	27
++#define CLK_PERAO_AP_DMA_HCLK	28
++#define CLK_PERAO_NFI_BCLK	29
++#define CLK_PERAO_NFI_CFCLK	30
++#define CLK_PERAO_NFI_HCLK	31
++#define CLK_PERAO_PTP_THERM_MCU_BCLK	32
++#define CLK_PERAO_PTP_THERM_MCU_SYS	33
++#define CLK_PERAO_PTP_THERM_BCLK	34
++#define CLK_PERAO_PTP_THERM_SYS	35
++#define CLK_PERAO_USB_FRMCNT	36
++#define CLK_PERAO_USB_SYS	37
++#define CLK_PERAO_USB_XHCI	38
++#define CLK_PERAO_USB_DMA	39
++#define CLK_PERAO_USB_MCU	40
++#define CLK_PERAO_USB_26M	41
++#define CLK_PERAO_DWC_RMII	42
++#define CLK_PERAO_DWC_250	43
++#define CLK_PERAO_DWC_312P5	44
++#define CLK_PERAO_DWC_PTP_REF	45
++#define CLK_PERAO_DWC_PTP_ACLK	46
++#define CLK_PERAO_PCIE_2LX1_TL	47
++#define CLK_PERAO_PCIE_2LX1_REF	48
++#define CLK_PERAO_PCIE_2LX1_AXI	49
++#define CLK_PERAO_PCIE_2LX1_AHB	50
++#define CLK_PERAO_PCIE_2LX1_26M	51
++#define CLK_PERAO_PCIE_2LX2_TL	52
++#define CLK_PERAO_PCIE_2LX2_REF	53
++#define CLK_PERAO_PCIE_2LX2_AXI	54
++#define CLK_PERAO_PCIE_2LX2_AHB	55
++#define CLK_PERAO_PCIE_2LX2_26M	56
++#define CLK_PERAO_AUDIO_QAXI	57
++#define CLK_PERAO_AUDIO_26M	58
++#define CLK_PERAO_MED_MAIN	59
++#define CLK_PERAO_MED_26M	60
++#define CLK_PERAO_DWC_CSR	61
++#define CLK_PERAO_MDAP_BUS	62
++#define CLK_PERAO_MDAP_26M	63
++#define CLK_PERAO_P2P_EAST_TX	64
++#define CLK_PERAO_P2P_WEST_TX	65
++#define CLK_PERAO_P2P_SOUTH_TX	66
++#define CLK_PERAO_P2P_NORTH_TX	67
++#define CLK_PERAO_P2P_WEST_NORTH_TX	68
++#define CLK_PERAO_PERI2PCIE0__TX	69
++
++#endif /* _DT_BINDINGS_CLK_MT6990_PERICFG_AO_H */
