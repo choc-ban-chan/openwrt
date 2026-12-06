@@ -1948,6 +1948,21 @@ endef
 $(eval $(call KernelPackage,usb-xhci-mtk))
 
 
+define KernelPackage/usb-mtu3-host
+  TITLE:=MediaTek MTU3 USB host controller
+  DEPENDS:=@TARGET_mediatek +kmod-usb-xhci-mtk
+  KCONFIG:= \
+	CONFIG_USB_MTU3 \
+	CONFIG_USB_MTU3_HOST=y \
+	CONFIG_USB_MTU3_DEBUG=n
+  FILES:=$(LINUX_DIR)/drivers/usb/mtu3/mtu3.ko
+  AUTOLOAD:=$(call AutoProbe,mtu3)
+  $(call AddDepends/usb)
+endef
+
+$(eval $(call KernelPackage,usb-mtu3-host))
+
+
 define KernelPackage/usb-xhci-pci-renesas
   TITLE:=Support for additional Renesas xHCI controller with firmware
   DEPENDS:=+kmod-usb3
