@@ -1,0 +1,70 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: mmc: mtk-sd: add MT6990
+
+Both MSDC controllers have a second register window and share a power
+domain. MSDC0 also has AXI and AHB gates.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
++++ b/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
+@@ -18,6 +18,7 @@ properties:
+           - mediatek,mt2712-mmc
+           - mediatek,mt6779-mmc
+           - mediatek,mt6795-mmc
++          - mediatek,mt6990-mmc
+           - mediatek,mt7620-mmc
+           - mediatek,mt7622-mmc
+           - mediatek,mt7986-mmc
+@@ -44,7 +45,7 @@ properties:
+     minItems: 1
+     items:
+       - description: base register (required).
+-      - description: top base register (required for MT8183).
++      - description: MSDC top registers.
+ 
+   clocks:
+     description:
+@@ -237,6 +238,7 @@ allOf:
+         compatible:
+           contains:
+             enum:
++              - mediatek,mt6990-mmc
+               - mediatek,mt7986-mmc
+               - mediatek,mt7988-mmc
+               - mediatek,mt8183-mmc
+@@ -277,6 +279,34 @@ allOf:
+ 
+   - if:
+       properties:
++        compatible:
++          contains:
++            const: mediatek,mt6990-mmc
++    then:
++      properties:
++        power-domains:
++          maxItems: 1
++
++        clocks:
++          minItems: 2
++          items:
++            - description: source clock
++            - description: host clock
++            - description: AXI clock gate
++            - description: AHB clock gate
++        clock-names:
++          minItems: 2
++          items:
++            - const: source
++            - const: hclk
++            - const: axi_cg
++            - const: ahb_cg
++
++      required:
++        - power-domains
++
++  - if:
++      properties:
+         compatible:
+           contains:
+             enum:

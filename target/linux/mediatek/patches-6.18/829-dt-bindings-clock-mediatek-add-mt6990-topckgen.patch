@@ -1,0 +1,127 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: clock: mediatek: add MT6990 TOPCKGEN
+
+Add the MT6990 top clock generator and its selector and divider IDs.
+The hardware numbering has gaps.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/clock/mediatek,topckgen.yaml
++++ b/Documentation/devicetree/bindings/clock/mediatek,topckgen.yaml
+@@ -20,6 +20,7 @@ properties:
+     oneOf:
+       - enum:
+           - mediatek,mt6797-topckgen
++          - mediatek,mt6990-topckgen
+           - mediatek,mt7622-topckgen
+           - mediatek,mt8135-topckgen
+           - mediatek,mt8173-topckgen
+--- /dev/null
++++ b/include/dt-bindings/clock/mediatek,mt6990-topckgen.h
+@@ -0,0 +1,106 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#ifndef _DT_BINDINGS_CLK_MT6990_TOPCKGEN_H
++#define _DT_BINDINGS_CLK_MT6990_TOPCKGEN_H
++
++#define CLK_TOPP_AXI_SEL	2
++#define CLK_TOP_DISP_PWM_SEL	8
++#define CLK_TOP_MSDC50_0_HCLK_SEL	12
++#define CLK_TOP_MSDC50_0_SEL	13
++#define CLK_TOP_MSDC30_1_SEL	14
++#define CLK_TOP_I2C_SEL	23
++#define CLK_TOP_TL_SEL	24
++#define CLK_TOP_SFLASH_SEL	27
++#define CLK_TOP_SPI_SEL	28
++#define CLK_TOP_NFI1X_SEL	30
++#define CLK_TOP_SPINFI_BCLK_SEL	31
++#define CLK_TOP_ETH_312P5M_SEL	37
++#define CLK_TOP_SNPS_ETH_250M_SEL	38
++#define CLK_TOP_SNPS_ETH_62P4M_PTP_SEL	39
++#define CLK_TOP_SNPS_ETH_50M_RMII_SEL	40
++#define CLK_TOP_NETSYS_500M_SEL	41
++#define CLK_TOP_NETSYS_SEL	42
++#define CLK_TOP_NETSYS_2X_SEL	43
++#define CLK_TOP_NETSYS_WED_MCU_SEL	44
++#define CLK_TOP_NETSYS_MED_MCU_SEL	45
++#define CLK_TOP_SGMII_0_SEL	46
++#define CLK_TOP_SGMII_SBUS_0_SEL	47
++#define CLK_TOP_SGMII_1_SEL	48
++#define CLK_TOP_SGMII_SBUS_1_SEL	49
++#define CLK_TOP_USXGMII_SBUS_0_SEL	50
++#define CLK_TOP_USXGMII_SBUS_1_SEL	51
++#define CLK_TOP_USB_TOP_SEL	53
++#define CLK_TOP_USB_XHCI_SEL	54
++#define CLK_TOP_PCIE_250M_SEL	61
++#define CLK_TOP_NET1PLL_D8	81
++#define CLK_TOP_NET1PLL_D5	82
++#define CLK_TOP_NET1PLL_D10	83
++#define CLK_TOP_NET1PLL_D50	84
++#define CLK_TOP_NET2PLL	85
++#define CLK_TOP_WEDMCUPLL	86
++#define CLK_TOP_MEDMCUPLL	87
++#define CLK_TOP_SGMIIPLL	88
++#define CLK_TOP_MAINPLL_D3	89
++#define CLK_TOP_MAINPLL_D4_D2	91
++#define CLK_TOP_MAINPLL_D4_D4	92
++#define CLK_TOP_MAINPLL_D4_D8	93
++#define CLK_TOP_MAINPLL_D5	95
++#define CLK_TOP_MAINPLL_D5_D2	96
++#define CLK_TOP_MAINPLL_D5_D8	98
++#define CLK_TOP_MAINPLL_D6	99
++#define CLK_TOP_MAINPLL_D6_D2	100
++#define CLK_TOP_MAINPLL_D6_D4	101
++#define CLK_TOP_MAINPLL_D7_D2	103
++#define CLK_TOP_MAINPLL_D7_D4	104
++#define CLK_TOP_MAINPLL_D7_D8	105
++#define CLK_TOP_MAINPLL_D9	106
++#define CLK_TOP_UNIVPLL_D4	108
++#define CLK_TOP_UNIVPLL_D4_D2	109
++#define CLK_TOP_UNIVPLL_D4_D4	110
++#define CLK_TOP_UNIVPLL_D4_D8	111
++#define CLK_TOP_UNIVPLL_D5_D2	113
++#define CLK_TOP_UNIVPLL_D5_D4	114
++#define CLK_TOP_UNIVPLL_D5_D8	115
++#define CLK_TOP_UNIVPLL_D6_D2	117
++#define CLK_TOP_UNIVPLL_D6_D4	118
++#define CLK_TOP_UNIVPLL_D6_D8	119
++#define CLK_TOP_UNIVPLL_D7	120
++#define CLK_TOP_UNIVPLL_D7_D2	121
++#define CLK_TOP_APLL1_D3	126
++#define CLK_TOP_APLL2_D3	131
++#define CLK_TOP_MSDCPLL	137
++#define CLK_TOP_MSDCPLL_D2	138
++#define CLK_TOP_CLKRTC		140
++#define CLK_TOP_TCK_26M_MX9	141
++#define CLK_TOP_F26M_CK_D2	142
++#define CLK_TOP_OSC_D2	144
++#define CLK_TOP_OSC_D4	145
++#define CLK_TOP_OSC_D7	146
++#define CLK_TOP_OSC_D8	147
++#define CLK_TOP_OSC_D16	148
++#define CLK_TOP_OSC_D10	149
++#define CLK_TOP_F26M	150
++#define CLK_TOPP_AXI	153
++#define CLK_TOP_DISP_PWM	159
++#define CLK_TOP_MSDC50_0_HCLK	163
++#define CLK_TOP_MSDC50_0	164
++#define CLK_TOP_MSDC30_1	165
++#define CLK_TOP_I2C	174
++#define CLK_TOP_TL	175
++#define CLK_TOP_SFLASH	178
++#define CLK_TOP_SPI	179
++#define CLK_TOP_NFI1X	181
++#define CLK_TOP_SPINFI_BCLK	182
++#define CLK_TOP_SNPS_ETH_312P5M	188
++#define CLK_TOP_SNPS_ETH_250M	189
++#define CLK_TOP_SNPS_ETH_62P4M_PTP	190
++#define CLK_TOP_SNPS_ETH_50M_RMII	191
++#define CLK_TOP_NETSYS_MED_MCU	196
++#define CLK_TOP_USB_TOP	204
++#define CLK_TOP_USB_XHCI	205
++
++#endif

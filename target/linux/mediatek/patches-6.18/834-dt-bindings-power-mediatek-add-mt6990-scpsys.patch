@@ -1,0 +1,86 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: power: mediatek: add MT6990 power domains
+
+The MT6990 power controller uses INFRACFG for bus protection and
+PERICFG for PCIe sleep protection. List both register blocks in
+access-controllers, in that order.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml
++++ b/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml
+@@ -19,6 +19,7 @@ properties:
+     items:
+       - enum:
+           - mediatek,mt6893-scpsys
++          - mediatek,mt6990-scpsys
+           - mediatek,mt8167-scpsys
+           - mediatek,mt8173-scpsys
+           - mediatek,mt8183-scpsys
+--- a/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml
++++ b/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml
+@@ -26,6 +26,7 @@ properties:
+       - mediatek,mt6735-power-controller
+       - mediatek,mt6795-power-controller
+       - mediatek,mt6893-power-controller
++      - mediatek,mt6990-power-controller
+       - mediatek,mt8167-power-controller
+       - mediatek,mt8173-power-controller
+       - mediatek,mt8183-power-controller
+@@ -99,6 +100,7 @@ $defs:
+           Power domain index. Valid values are defined in:
+               "include/dt-bindings/power/mt6795-power.h" - for MT8167 type power domain.
+               "include/dt-bindings/power/mediatek,mt6893-power.h" - for MT6893 type power domain.
++              "include/dt-bindings/power/mediatek,mt6990-power.h" - for MT6990 type power domain.
+               "include/dt-bindings/power/mt8167-power.h" - for MT8167 type power domain.
+               "include/dt-bindings/power/mt8173-power.h" - for MT8173 type power domain.
+               "include/dt-bindings/power/mt8183-power.h" - for MT8183 type power domain.
+@@ -154,6 +156,19 @@ allOf:
+   - if:
+       properties:
+         compatible:
++          const: mediatek,mt6990-power-controller
++    then:
++      properties:
++        access-controllers:
++          items:
++            - description: Infrastructure bus protection registers
++            - description: Peripheral PCIe sleep protection registers
++      required:
++        - access-controllers
++
++  - if:
++      properties:
++        compatible:
+           contains:
+             enum:
+               - mediatek,mt8183-power-controller
+--- /dev/null
++++ b/include/dt-bindings/power/mediatek,mt6990-power.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#ifndef _DT_BINDINGS_POWER_MT6990_POWER_H
++#define _DT_BINDINGS_POWER_MT6990_POWER_H
++
++#define MT6990_POWER_DOMAIN_MSDC		6
++#define MT6990_POWER_DOMAIN_NET			9
++#define MT6990_POWER_DOMAIN_SSUSB_TOP		10
++#define MT6990_POWER_DOMAIN_SSUSB_PHY		11
++
++#define MT6990_POWER_DOMAIN_PCIE1		13
++#define MT6990_POWER_DOMAIN_PCIE2		14
++#define MT6990_POWER_DOMAIN_PCIE0		15
++
++#define MT6990_POWER_DOMAIN_XFI_TOP_0		16
++#define MT6990_POWER_DOMAIN_XFI_PHY_0		17
++#define MT6990_POWER_DOMAIN_XFI_TOP_1		18
++#define MT6990_POWER_DOMAIN_XFI_PHY_1		19
++#define MT6990_POWER_DOMAIN_SGMII_TOP_0		20
++#define MT6990_POWER_DOMAIN_SGMII_TOP_1		21
++
++#endif

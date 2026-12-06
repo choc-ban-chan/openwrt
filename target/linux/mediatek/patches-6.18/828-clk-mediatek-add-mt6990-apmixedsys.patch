@@ -1,0 +1,150 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] clk: mediatek: add the MT6990 PLL controller
+
+Register the 15 MT6990 PLLs with the MediaTek PLL driver. Bit 9 is
+the enable bit and needs no separate enable mask.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -383,6 +383,16 @@ config COMMON_CLK_MT6990_PERICFG_AO
+ 	  They use parent clocks supplied by the rest of the MT6990
+ 	  clock tree.
+ 
++config COMMON_CLK_MT6990_APMIXEDSYS
++	bool "Analog PLL clocks for MediaTek MT6990"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	select COMMON_CLK_MEDIATEK
++	help
++	  The analog mixed-signal controller generates source clocks
++	  for the MT6990 clock tree. The top clock generator uses
++	  these PLLs to supply the CPU, storage and network
++	  controllers through its muxes and dividers.
++
+ config COMMON_CLK_MT7622
+ 	tristate "Clock driver for MediaTek MT7622"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -52,6 +52,7 @@ obj-$(CONFIG_COMMON_CLK_MT2712_MMSYS) +=
+ obj-$(CONFIG_COMMON_CLK_MT2712_VDECSYS) += clk-mt2712-vdec.o
+ obj-$(CONFIG_COMMON_CLK_MT2712_VENCSYS) += clk-mt2712-venc.o
+ obj-$(CONFIG_COMMON_CLK_MT6990_PERICFG_AO) += clk-mt6990-pericfg-ao.o
++obj-$(CONFIG_COMMON_CLK_MT6990_APMIXEDSYS) += clk-mt6990-apmixedsys.o
+ obj-$(CONFIG_COMMON_CLK_MT7622) += clk-mt7622-apmixedsys.o clk-mt7622.o \
+ 				   clk-mt7622-infracfg.o
+ obj-$(CONFIG_COMMON_CLK_MT7622_ETHSYS) += clk-mt7622-eth.o
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6990-apmixedsys.c
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#include <linux/clk-provider.h>
++#include <linux/mod_devicetable.h>
++#include <linux/platform_device.h>
++
++#include <dt-bindings/clock/mediatek,mt6990-apmixedsys.h>
++
++#include "clk-mtk.h"
++#include "clk-pll.h"
++
++#define PLL(_id, _name, _reg, _pwr, _flags, _rst, _pcw, _width, _tuner, _tuner_bit) \
++	{								\
++		.id = _id,						\
++		.name = _name,						\
++		.reg = _reg,						\
++		.pll_en_bit = 9,					\
++		.pwr_reg = _pwr,					\
++		.flags = _flags,					\
++		.rst_bar_mask = _rst,					\
++		.pd_reg = (_reg) + 0x8,					\
++		.pd_shift = 24,						\
++		.pcw_reg = _pcw,					\
++		.pcwbits = _width,					\
++		.pcwibits = 8,						\
++		.fmin = 1500UL * MHZ,					\
++		.fmax = 3800UL * MHZ,					\
++		.tuner_reg = _tuner,					\
++		.tuner_en_bit = _tuner_bit,				\
++	}
++
++static const struct mtk_pll_data mt6990_plls[] = {
++	PLL(CLK_APMIXED_ARMPLL_LL, "armpll_ll", 0x2ec, 0x2fc,
++	    PLL_AO, 0, 0x2f4, 22, 0, 0),
++	PLL(CLK_APMIXED_CCIPLL, "ccipll", 0x328, 0x338,
++	    PLL_AO, 0, 0x330, 22, 0, 0),
++	PLL(CLK_APMIXED_MAINPLL, "mainpll", 0x244, 0x254,
++	    HAVE_RST_BAR | PLL_AO, BIT(23), 0x24c, 22, 0, 0),
++	PLL(CLK_APMIXED_UNIVPLL, "univpll", 0x258, 0x268,
++	    HAVE_RST_BAR, BIT(23), 0x260, 22, 0, 0),
++	PLL(CLK_APMIXED_MSDCPLL, "msdcpll", 0x208, 0x218,
++	    0, 0, 0x210, 22, 0, 0),
++	PLL(CLK_APMIXED_MMPLL, "mmpll", 0x26c, 0x27c,
++	    HAVE_RST_BAR, BIT(23), 0x274, 22, 0, 0),
++	PLL(CLK_APMIXED_APLL1, "apll1", 0x294, 0x2a8,
++	    0, 0, 0x2a0, 32, 0x040, 12),
++	PLL(CLK_APMIXED_APLL2, "apll2", 0x2ac, 0x2c0,
++	    0, 0, 0x2b8, 32, 0x054, 13),
++	PLL(CLK_APMIXED_MPLL, "mpll", 0x2c4, 0x2d4,
++	    PLL_AO, 0, 0x2cc, 22, 0, 0),
++	PLL(CLK_APMIXED_MFGPLL, "mfgpll", 0x230, 0x240,
++	    0, 0, 0x238, 22, 0, 0),
++	PLL(CLK_APMIXED_NET1PLL, "net1pll", 0x280, 0x290,
++	    0, 0, 0x288, 22, 0, 0),
++	PLL(CLK_APMIXED_NET2PLL, "net2pll", 0x2d8, 0x2e8,
++	    0, 0, 0x2e0, 22, 0, 0),
++	PLL(CLK_APMIXED_WEDMCUPLL, "wedmcupll", 0x300, 0x310,
++	    0, 0, 0x308, 22, 0, 0),
++	PLL(CLK_APMIXED_MEDMCUPLL, "medmcupll", 0x314, 0x324,
++	    0, 0, 0x31c, 22, 0, 0),
++	PLL(CLK_APMIXED_SGMIIPLL, "sgmiipll", 0x33c, 0x34c,
++	    0, 0, 0x344, 22, 0, 0),
++};
++
++static int clk_mt6990_apmixedsys_probe(struct platform_device *pdev)
++{
++	struct clk_hw_onecell_data *clk_data;
++	int ret;
++
++	clk_data = mtk_alloc_clk_data(ARRAY_SIZE(mt6990_plls));
++	if (!clk_data)
++		return -ENOMEM;
++
++	ret = mtk_clk_register_plls(&pdev->dev, mt6990_plls,
++				    ARRAY_SIZE(mt6990_plls), clk_data);
++	if (ret)
++		goto free_clk_data;
++
++	ret = of_clk_add_hw_provider(pdev->dev.of_node, of_clk_hw_onecell_get,
++				     clk_data);
++	if (ret)
++		goto unregister_plls;
++
++	return 0;
++
++unregister_plls:
++	mtk_clk_unregister_plls(mt6990_plls, ARRAY_SIZE(mt6990_plls), clk_data);
++free_clk_data:
++	mtk_free_clk_data(clk_data);
++	return ret;
++}
++
++static const struct of_device_id clk_mt6990_apmixedsys_of_match[] = {
++	{ .compatible = "mediatek,mt6990-apmixedsys" },
++	{ }
++};
++
++static struct platform_driver clk_mt6990_apmixedsys_driver = {
++	.probe = clk_mt6990_apmixedsys_probe,
++	.driver = {
++		.name = "clk-mt6990-apmixedsys",
++		.of_match_table = clk_mt6990_apmixedsys_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(clk_mt6990_apmixedsys_driver);
