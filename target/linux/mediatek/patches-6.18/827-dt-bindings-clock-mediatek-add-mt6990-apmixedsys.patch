@@ -1,0 +1,45 @@
+Subject: [PATCH] dt-bindings: clock: mediatek: add MT6990 APMIXEDSYS
+
+Add the MT6990 PLL controller to the single-compatible group and
+define its 15 clock outputs.
+
+---
+--- a/Documentation/devicetree/bindings/clock/mediatek,apmixedsys.yaml
++++ b/Documentation/devicetree/bindings/clock/mediatek,apmixedsys.yaml
+@@ -20,6 +20,7 @@ properties:
+     oneOf:
+       - enum:
+           - mediatek,mt6797-apmixedsys
++          - mediatek,mt6990-apmixedsys
+           - mediatek,mt7622-apmixedsys
+           - mediatek,mt7981-apmixedsys
+           - mediatek,mt7986-apmixedsys
+--- /dev/null
++++ b/include/dt-bindings/clock/mediatek,mt6990-apmixedsys.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#ifndef _DT_BINDINGS_CLK_MT6990_APMIXEDSYS_H
++#define _DT_BINDINGS_CLK_MT6990_APMIXEDSYS_H
++
++#define CLK_APMIXED_ARMPLL_LL	0
++#define CLK_APMIXED_CCIPLL	1
++#define CLK_APMIXED_MAINPLL	2
++#define CLK_APMIXED_UNIVPLL	3
++#define CLK_APMIXED_MSDCPLL	4
++#define CLK_APMIXED_MMPLL	5
++#define CLK_APMIXED_APLL1	6
++#define CLK_APMIXED_APLL2	7
++#define CLK_APMIXED_MPLL	8
++#define CLK_APMIXED_MFGPLL	9
++#define CLK_APMIXED_NET1PLL	10
++#define CLK_APMIXED_NET2PLL	11
++#define CLK_APMIXED_WEDMCUPLL	12
++#define CLK_APMIXED_MEDMCUPLL	13
++#define CLK_APMIXED_SGMIIPLL	14
++
++#endif

@@ -1,0 +1,161 @@
+Subject: [PATCH] clk: mediatek: add MT6990 peripheral gates
+
+Register the three PERICFG gate banks. Each bank uses one register for
+status and read-modify-write gate control.
+
+---
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -373,6 +373,16 @@ config COMMON_CLK_MT6797_VENCSYS
+ 	help
+ 	  This driver supports MediaTek MT6797 vencsys clocks.
+ 
++config COMMON_CLK_MT6990_PERICFG_AO
++	tristate "Peripheral clock gates for MediaTek MT6990"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	select COMMON_CLK_MEDIATEK
++	help
++	  This driver controls three banks of MT6990 peripheral clock gates.
++	  The gates feed UART, MMC, USB, PCIe and other peripherals.
++	  They use parent clocks supplied by the rest of the MT6990
++	  clock tree.
++
+ config COMMON_CLK_MT7622
+ 	tristate "Clock driver for MediaTek MT7622"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -51,6 +51,7 @@ obj-$(CONFIG_COMMON_CLK_MT2712_MFGCFG) +
+ obj-$(CONFIG_COMMON_CLK_MT2712_MMSYS) += clk-mt2712-mm.o
+ obj-$(CONFIG_COMMON_CLK_MT2712_VDECSYS) += clk-mt2712-vdec.o
+ obj-$(CONFIG_COMMON_CLK_MT2712_VENCSYS) += clk-mt2712-venc.o
++obj-$(CONFIG_COMMON_CLK_MT6990_PERICFG_AO) += clk-mt6990-pericfg-ao.o
+ obj-$(CONFIG_COMMON_CLK_MT7622) += clk-mt7622-apmixedsys.o clk-mt7622.o \
+ 				   clk-mt7622-infracfg.o
+ obj-$(CONFIG_COMMON_CLK_MT7622_ETHSYS) += clk-mt7622-eth.o
+--- /dev/null
++++ b/drivers/clk/mediatek/clk-mt6990-pericfg-ao.c
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++
++#include <dt-bindings/clock/mediatek,mt6990-pericfg-ao.h>
++#include <linux/clk-provider.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++#include "clk-gate.h"
++#include "clk-mtk.h"
++
++static const struct mtk_gate_regs perao_regs[] = {
++	{ .set_ofs = 0x3c, .clr_ofs = 0x3c, .sta_ofs = 0x3c },
++	{ .set_ofs = 0x40, .clr_ofs = 0x40, .sta_ofs = 0x40 },
++	{ .set_ofs = 0x44, .clr_ofs = 0x44, .sta_ofs = 0x44 },
++};
++
++#define GATE_PERAO(_bank, _id, _name, _parent, _shift)		\
++	GATE_MTK(_id, _name, _parent, &perao_regs[_bank], _shift,	\
++		 &mtk_clk_gate_ops_no_setclr)
++
++static const struct mtk_gate perao_clks[] = {
++	GATE_PERAO(0, CLK_PERAO_UART0, "perao_uart0", "peri_axi_ck", 0),
++	GATE_PERAO(0, CLK_PERAO_UART1, "perao_uart1", "peri_axi_ck", 1),
++	GATE_PERAO(0, CLK_PERAO_UART2, "perao_uart2", "peri_axi_ck", 2),
++	GATE_PERAO(0, CLK_PERAO_UART3, "perao_uart3", "peri_axi_ck", 3),
++	GATE_PERAO(0, CLK_PERAO_UARTHUB_PCLK, "perao_uarthub_pclk", "peri_axi_ck", 5),
++	GATE_PERAO(0, CLK_PERAO_UARTHUB, "perao_uarthub", "peri_axi_ck", 6),
++	GATE_PERAO(0, CLK_PERAO_SPI0_BCLK, "perao_spi0_bclk", "spi_ck", 8),
++	GATE_PERAO(0, CLK_PERAO_SPI1_BCLK, "perao_spi1_bclk", "spi_ck", 9),
++	GATE_PERAO(0, CLK_PERAO_SPI2_BCLK, "perao_spi2_bclk", "spi_ck", 10),
++	GATE_PERAO(0, CLK_PERAO_SPI3_BCLK, "perao_spi3_bclk", "spi_ck", 11),
++	GATE_PERAO(0, CLK_PERAO_SPIS_BCLK, "perao_spis_bclk", "spi_ck", 12),
++	GATE_PERAO(0, CLK_PERAO_SPI0_HCLK, "perao_spi0_hclk", "peri_axi_ck", 13),
++	GATE_PERAO(0, CLK_PERAO_SPI1_HCLK, "perao_spi1_hclk", "peri_axi_ck", 14),
++	GATE_PERAO(0, CLK_PERAO_SPI2_HCLK, "perao_spi2_hclk", "peri_axi_ck", 15),
++	GATE_PERAO(0, CLK_PERAO_SPI3_HCLK, "perao_spi3_hclk", "peri_axi_ck", 16),
++	GATE_PERAO(0, CLK_PERAO_SPIS_HCLK, "perao_spis_hclk", "peri_axi_ck", 17),
++	GATE_PERAO(0, CLK_PERAO_I2C_SLAVE, "perao_i2c_slave", "i2c_ck", 18),
++	GATE_PERAO(0, CLK_PERAO_DISP_PWM_BCLK, "perao_disp_pwm_bclk", "disp_pwm_ck", 20),
++	GATE_PERAO(0, CLK_PERAO_FLASHIFLASH_CLK, "perao_flash_clk", "sflash_ck", 22),
++	GATE_PERAO(0, CLK_PERAO_FLASHIF_BCLK, "perao_flashif_bclk", "peri_axi_ck", 23),
++	GATE_PERAO(0, CLK_PERAO_FLASHIF_AXI_CLK, "perao_flash_axi_clk", "peri_axi_ck", 24),
++	GATE_PERAO(0, CLK_PERAO_FLASHIF_DRAM_CLK, "perao_flash_dram_clk", "peri_axi_ck", 25),
++	GATE_PERAO(0, CLK_PERAO_MSDC1_SRC, "perao_msdc1_src", "msdc30_1_ck", 26),
++	GATE_PERAO(0, CLK_PERAO_MSDC1_HCLK, "perao_msdc1_hclk", "peri_axi_ck", 27),
++	GATE_PERAO(0, CLK_PERAO_MSDC50_SCAN, "perao_msdc50_scan", "msdc50_0_ck", 29),
++	GATE_PERAO(0, CLK_PERAO_MSDC50_HCLK, "perao_msdc50_hclk", "msdc5hclk_ck", 30),
++	GATE_PERAO(0, CLK_PERAO_MSDC0_AHB_SLAVE, "perao_msdc0_slave", "peri_axi_ck", 31),
++
++	GATE_PERAO(1, CLK_PERAO_MSDC0_AXI_MASTER, "perao_msdc0_master", "peri_axi_ck", 0),
++	GATE_PERAO(1, CLK_PERAO_AP_DMA_HCLK, "perao_ap_dma_hclk", "peri_axi_ck", 4),
++	GATE_PERAO(1, CLK_PERAO_NFI_BCLK, "perao_nfi_bclk", "nfi1x_ck", 5),
++	GATE_PERAO(1, CLK_PERAO_NFI_CFCLK, "perao_nfi_cfclk", "spinfi_bclk_ck", 6),
++	GATE_PERAO(1, CLK_PERAO_NFI_HCLK, "perao_nfi_hclk", "peri_axi_ck", 7),
++	GATE_PERAO(1, CLK_PERAO_PTP_THERM_MCU_BCLK, "perao_therm_bclk", "peri_axi_ck", 8),
++	GATE_PERAO(1, CLK_PERAO_PTP_THERM_MCU_SYS, "perao_therm_sys", "f26m_ck", 9),
++	GATE_PERAO(1, CLK_PERAO_PTP_THERM_BCLK, "perao_ptp_therm_bclk", "peri_axi_ck", 10),
++	GATE_PERAO(1, CLK_PERAO_PTP_THERM_SYS, "perao_ptp_therm_sys", "f26m_ck", 11),
++	GATE_PERAO(1, CLK_PERAO_USB_FRMCNT, "perao_usb_frmcnt", "f_fssusn_fmcnt_ck", 14),
++	GATE_PERAO(1, CLK_PERAO_USB_SYS, "perao_usb_sys", "usb_ck", 15),
++	GATE_PERAO(1, CLK_PERAO_USB_XHCI, "perao_usb_xhci", "ssusb_xhci_ck", 16),
++	GATE_PERAO(1, CLK_PERAO_USB_DMA, "perao_usb_dma", "peri_axi_ck", 20),
++	GATE_PERAO(1, CLK_PERAO_USB_MCU, "perao_usb_mcu", "peri_axi_ck", 21),
++	GATE_PERAO(1, CLK_PERAO_USB_26M, "perao_usb_26m", "f26m_ck", 22),
++	GATE_PERAO(1, CLK_PERAO_DWC_RMII, "perao_dwc_rmii", "snps_eth_50m_rmii_ck", 23),
++	GATE_PERAO(1, CLK_PERAO_DWC_250, "perao_dwc_250", "snps_eth_250m_ck", 24),
++	GATE_PERAO(1, CLK_PERAO_DWC_312P5, "perao_dwc_312p5", "snps_eth_312p5m_ck", 25),
++	GATE_PERAO(1, CLK_PERAO_DWC_PTP_REF, "perao_dwc_ptp_ref", "eth_62p4m_ck", 26),
++	GATE_PERAO(1, CLK_PERAO_DWC_PTP_ACLK, "perao_dwc_ptp_aclk", "peri_axi_ck", 27),
++	GATE_PERAO(1, CLK_PERAO_PCIE_2LX1_TL, "perao_pcie_2lx1_tl", "tl_ck", 28),
++	GATE_PERAO(1, CLK_PERAO_PCIE_2LX1_REF, "perao_pcie_2lx1_ref", "f26m_ck", 30),
++
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX1_AXI, "perao_pcie_2lx1_axi", "peri_axi_ck", 0),
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX1_AHB, "perao_pcie_2lx1_ahb", "peri_axi_ck", 1),
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX1_26M, "perao_pcie_2lx1_26m", "f26m_ck", 2),
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX2_TL, "perao_pcie_2lx2_tl", "tl_ck", 3),
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX2_REF, "perao_pcie_2lx2_ref", "f26m_ck", 5),
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX2_AXI, "perao_pcie_2lx2_axi", "peri_axi_ck", 7),
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX2_AHB, "perao_pcie_2lx2_ahb", "peri_axi_ck", 8),
++	GATE_PERAO(2, CLK_PERAO_PCIE_2LX2_26M, "perao_pcie_2lx2_26m", "f26m_ck", 9),
++	GATE_PERAO(2, CLK_PERAO_AUDIO_QAXI, "perao_audio_qaxi", "peri_axi_ck", 10),
++	GATE_PERAO(2, CLK_PERAO_AUDIO_26M, "perao_audio_26m", "f26m_ck", 11),
++	GATE_PERAO(2, CLK_PERAO_MED_MAIN, "perao_med_main", "netsys_med_mcu_ck", 12),
++	GATE_PERAO(2, CLK_PERAO_MED_26M, "perao_med_26m", "f26m_ck", 14),
++	GATE_PERAO(2, CLK_PERAO_DWC_CSR, "perao_dwc_csr", "peri_axi_ck", 15),
++	GATE_PERAO(2, CLK_PERAO_MDAP_BUS, "perao_mdap_bus", "peri_axi_ck", 16),
++	GATE_PERAO(2, CLK_PERAO_MDAP_26M, "perao_mdap_26m", "f26m_ck", 17),
++	GATE_PERAO(2, CLK_PERAO_P2P_EAST_TX, "perao_p2p_east_tx", "peri_axi_ck", 18),
++	GATE_PERAO(2, CLK_PERAO_P2P_WEST_TX, "perao_p2p_west_tx", "peri_axi_ck", 19),
++	GATE_PERAO(2, CLK_PERAO_P2P_SOUTH_TX, "perao_p2p_south_tx", "peri_axi_ck", 20),
++	GATE_PERAO(2, CLK_PERAO_P2P_NORTH_TX, "perao_p2p_north_tx", "peri_axi_ck", 21),
++	GATE_PERAO(2, CLK_PERAO_P2P_WEST_NORTH_TX, "perao_p2p_wn_tx", "peri_axi_ck", 22),
++	GATE_PERAO(2, CLK_PERAO_PERI2PCIE0__TX, "perao_peri2pcie0__tx", "peri_axi_ck", 23),
++};
++
++static const struct mtk_clk_desc perao_desc = {
++	.clks = perao_clks,
++	.num_clks = ARRAY_SIZE(perao_clks),
++};
++
++static const struct of_device_id of_match_clk_mt6990_perao[] = {
++	{ .compatible = "mediatek,mt6990-pericfg-ao", .data = &perao_desc },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, of_match_clk_mt6990_perao);
++
++static struct platform_driver clk_mt6990_perao_driver = {
++	.probe = mtk_clk_simple_probe,
++	.remove = mtk_clk_simple_remove,
++	.driver = {
++		.name = "clk-mt6990-pericfg-ao",
++		.of_match_table = of_match_clk_mt6990_perao,
++	},
++};
++module_platform_driver(clk_mt6990_perao_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6990 peripheral clock gate driver");
++MODULE_LICENSE("GPL");

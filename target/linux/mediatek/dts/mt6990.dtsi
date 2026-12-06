@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * MT6990 hardware layout based on the MediaTek device tree published with
+ * the Air Terminal 6 source.
+ * Copyright (c) 2019 MediaTek Inc.
+ */
+
+#include <dt-bindings/clock/mediatek,mt6990-pericfg-ao.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/mediatek,mt6990-power.h>
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			compatible = "arm,cortex-a55";
+			reg = <0x000>;
+			device_type = "cpu";
+			enable-method = "psci";
+		};
+
+		cpu@100 {
+			compatible = "arm,cortex-a55";
+			reg = <0x100>;
+			device_type = "cpu";
+			enable-method = "psci";
+		};
+
+		cpu@200 {
+			compatible = "arm,cortex-a55";
+			reg = <0x200>;
+			device_type = "cpu";
+			enable-method = "psci";
+		};
+
+		cpu@300 {
+			compatible = "arm,cortex-a55";
+			reg = <0x300>;
+			device_type = "cpu";
+			enable-method = "psci";
+		};
+	};
+
+	clk13m: oscillator-13m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <13000000>;
+		clock-output-names = "clk13m";
+	};
+
+	clk26m: oscillator-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "clk26m";
+	};
+
+	clk32k: oscillator-32k {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <32000>;
+		clock-output-names = "clk32k";
+	};
+
+	ulposc: oscillator-260m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <260000000>;
+		clock-output-names = "ulposc";
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		gic: interrupt-controller@c000000 {
+			compatible = "arm,gic-v3";
+			reg = <0 0x0c000000 0 0x40000>,
+			      <0 0x0c040000 0 0x200000>;
+			#address-cells = <0>;
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		topckgen: clock-controller@10000000 {
+			compatible = "mediatek,mt6990-topckgen";
+			reg = <0 0x10000000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		infracfg_ao: syscon@10001000 {
+			compatible = "mediatek,mt6990-infracfg-ao", "syscon";
+			reg = <0 0x10001000 0 0x1000>;
+		};
+
+		pio: pinctrl@10004000 {
+			compatible = "mediatek,mt6990-pinctrl";
+			reg = <0 0x10004000 0 0x1000>,
+			      <0 0x11c00000 0 0x1000>,
+			      <0 0x11c10000 0 0x1000>,
+			      <0 0x11d00000 0 0x1000>,
+			      <0 0x11d10000 0 0x1000>,
+			      <0 0x11d20000 0 0x1000>,
+			      <0 0x11d30000 0 0x1000>,
+			      <0 0x11e80000 0 0x1000>,
+			      <0 0x11e90000 0 0x1000>,
+			      <0 0x11eb0000 0 0x1000>;
+			reg-names = "gpio", "iocfg_rt_8", "iocfg_rt_9",
+				    "iocfg_bm_4", "iocfg_bm_5", "iocfg_bm_6",
+				    "iocfg_bm_7", "iocfg_lt_0", "iocfg_lt_1",
+				    "iocfg_lt_3";
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&pio 0 0 227>;
+		};
+
+		apmixedsys: clock-controller@10010000 {
+			compatible = "mediatek,mt6990-apmixedsys";
+			reg = <0 0x10010000 0 0xe00>;
+			#clock-cells = <1>;
+		};
+
+		uart0: serial@11002000 {
+			compatible = "mediatek,mt6990-uart", "mediatek,mt6577-uart";
+			reg = <0 0x11002000 0 0x1000>;
+			interrupts = <GIC_SPI 232 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&pericfg CLK_PERAO_UART0>;
+			clock-names = "baud", "bus";
+			status = "disabled";
+		};
+
+		uart1: serial@11003000 {
+			compatible = "mediatek,mt6990-uart", "mediatek,mt6577-uart";
+			reg = <0 0x11003000 0 0x1000>;
+			interrupts = <GIC_SPI 233 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&pericfg CLK_PERAO_UART1>;
+			clock-names = "baud", "bus";
+			status = "disabled";
+		};
+
+		uart2: serial@11004000 {
+			compatible = "mediatek,mt6990-uart", "mediatek,mt6577-uart";
+			reg = <0 0x11004000 0 0x1000>;
+			interrupts = <GIC_SPI 234 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&pericfg CLK_PERAO_UART2>;
+			clock-names = "baud", "bus";
+			status = "disabled";
+		};
+
+		pericfg: clock-controller@11036000 {
+			compatible = "mediatek,mt6990-pericfg-ao";
+			reg = <0 0x11036000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		mmc0: mmc@11230000 {
+			compatible = "mediatek,mt6990-mmc";
+			reg = <0 0x11230000 0 0x1000>,
+			      <0 0x11f00000 0 0x1000>;
+			interrupts = <GIC_SPI 260 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pericfg CLK_PERAO_MSDC50_SCAN>,
+				 <&pericfg CLK_PERAO_MSDC50_HCLK>,
+				 <&pericfg CLK_PERAO_MSDC0_AXI_MASTER>,
+				 <&pericfg CLK_PERAO_MSDC0_AHB_SLAVE>;
+			clock-names = "source", "hclk", "axi_cg", "ahb_cg";
+			power-domains = <&spm MT6990_POWER_DOMAIN_MSDC>;
+			status = "disabled";
+		};
+
+		mmc1: mmc@11240000 {
+			compatible = "mediatek,mt6990-mmc";
+			reg = <0 0x11240000 0 0x1000>,
+			      <0 0x11d60000 0 0x1000>;
+			interrupts = <GIC_SPI 261 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&pericfg CLK_PERAO_MSDC1_SRC>,
+				 <&pericfg CLK_PERAO_MSDC1_HCLK>;
+			clock-names = "source", "hclk";
+			power-domains = <&spm MT6990_POWER_DOMAIN_MSDC>;
+			status = "disabled";
+		};
+
+		spm_regs: syscon@12001000 {
+			compatible = "mediatek,mt6990-scpsys", "syscon", "simple-mfd";
+			reg = <0 0x12001000 0 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6990-power-controller";
+				access-controllers = <&infracfg_ao>, <&pericfg>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+				status = "disabled";
+
+				power-domain@6 {
+					reg = <MT6990_POWER_DOMAIN_MSDC>;
+					#power-domain-cells = <0>;
+				};
+			};
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
