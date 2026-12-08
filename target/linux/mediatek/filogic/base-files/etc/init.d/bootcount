@@ -3,8 +3,43 @@
 
 START=99
 
+# The 512-byte BCAB record starts at byte 2048 of misc. Each byte is two
+# hex digits below. Slot B retry is byte 18 (digits 36 and 37).
+air6_read_bootctrl() {
+	hexdump -v -s 2048 -n 512 -e '1/1 "%02x"' "$1"
+}
+
+air6_reset_bootcount() {
+	local device before expected after
+
+	device="$(find_mmc_part misc mmcblk0)"
+	[ -b "$device" ] || return 1
+	before="$(air6_read_bootctrl "$device")" || return 1
+	[ "${#before}" = 1024 ] && [ "${before:0:24}" = 000000004243414201020000 ] &&
+		[ "${before:30:4}" = 0000 ] || return 1
+	case "${before:24:6}:${before:34:6}" in
+		0e0[0-3]0[01]:0f0[0-3]01|0f0[0-3]0[01]:0e0[0-3]01) ;;
+		*) return 1 ;;
+	esac
+	[ "${before:36:2}" = 00 ] && return 0
+	expected="${before:0:36}00${before:38}"
+	after="$(air6_read_bootctrl "$device")" || return 1
+	[ "$after" = "$before" ] || return 1
+	printf '\000' | dd of="$device" bs=1 seek=2066 count=1 conv=notrunc,fsync 2>/dev/null || return 1
+	after="$(air6_read_bootctrl "$device")" || return 1
+	[ "$after" = "$expected" ]
+}
+
 boot() {
 	case $(board_name) in
+	softbank,air-terminal-6)
+		local slot
+
+		# bootslot is carried from Stock B into both installed and RAM boots.
+		slot="$(tr ' ' '\n' < /proc/cmdline | grep '^bootslot=')"
+		[ "$slot" = bootslot=b ] || return 0
+		air6_reset_bootcount
+		;;
 	xiaomi,mi-router-ax3000t)
 		. /lib/upgrade/common.sh
 		[ "$(rootfs_type)" = "tmpfs" ] && \

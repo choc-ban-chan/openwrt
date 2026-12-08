@@ -247,6 +247,9 @@ mediatek_setup_interfaces()
 	smartrg,sdg-9000)
 		ucidef_set_interfaces_lan_wan "aux lan1 lan2 lan3 lan4 lan5 lan6 lan7 lan8 lan9" wan
 		;;
+	softbank,air-terminal-6)
+		ucidef_set_interfaces_lan_wan "lan1" "lan2"
+		;;
 	tenda,be12-pro)
 		ucidef_set_interfaces_lan_wan "lan3 lan4 lan5 eth1" eth2
 		;;
@@ -295,6 +298,32 @@ mediatek_setup_interfaces()
 	esac
 }
 
+air6_get_factory_mac()
+{
+	local part="$1" key="$2" bank records mac
+	local octet='[[:xdigit:]][[:xdigit:]]'
+
+	for bank in $((0x80000 / 4096)) $((0xc0000 / 4096)); do
+		# Each 4 KiB bank ends at its first NUL.
+		mac=$(dd if="$part" bs=4096 skip="$bank" count=1 2>/dev/null |
+			{
+				IFS= read -r -d '' records || exit 1
+				printf '%s\n' "$records" |
+					sed -n "/^$key=/{s/^$key=//;s/\r$//;s/[[:blank:]]*$//;p;q;}"
+			}) || continue
+		case "$mac" in
+			$octet:$octet:$octet:$octet:$octet:$octet) ;;
+			*) continue ;;
+		esac
+		mac=$(macaddr_canonicalize "$mac")
+		case "$mac" in
+			""|00:00:00:00:00:00|?[13579bdf]:*) continue ;;
+		esac
+		printf '%s\n' "$mac"
+		return
+	done
+}
+
 mediatek_setup_macs()
 {
 	local board="$1"
@@ -302,7 +331,16 @@ mediatek_setup_macs()
 	local wan_mac=""
 	local label_mac=""
 
+	local raw1
+
 	case $board in
+	softbank,air-terminal-6)
+		raw1=$(find_mmc_part raw1)
+		[ -b "$raw1" ] || return
+		lan_mac=$(air6_get_factory_mac "$raw1" mac0)
+		wan_mac=$(air6_get_factory_mac "$raw1" mac1)
+		label_mac=$lan_mac
+		;;
 	airpi,ap3000m)
 		base_mac=$(macaddr_generate_from_mmc_cid mmcblk0)
 		lan_mac="$base_mac"
