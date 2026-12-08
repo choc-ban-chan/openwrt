@@ -1,0 +1,18 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: net: wireless: mt76: add MT7996 PCI compatible
+
+Allow PCI device 14c3:7990 (MT7996) to be described under the mt76
+binding so board device trees can attach NVMEM calibration cells.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
+@@ -27,6 +27,7 @@ properties:
+       - mediatek,mt7622-wmac
+       - mediatek,mt7981-wmac
+       - mediatek,mt7986-wmac
++      - pci14c3,7990
+ 
+   reg:
+     minItems: 1
