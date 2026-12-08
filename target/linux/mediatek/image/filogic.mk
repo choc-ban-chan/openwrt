@@ -3675,6 +3675,21 @@ define Device/snr_snr-cpe-ax2
 endef
 TARGET_DEVICES += snr_snr-cpe-ax2
 
+define Device/softbank_air-terminal-6
+  DEVICE_VENDOR := SoftBank
+  DEVICE_MODEL := Air Terminal 6
+  DEVICE_DTS := mt6990-softbank-air-terminal-6
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := -fitblk -kmod-crypto-hw-safexcel -uboot-envtools \
+	kmod-mt7996-firmware kmod-usb-mtu3-host kmod-usb-storage mkf2fs
+  FILESYSTEMS := squashfs
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  KERNEL := kernel-bin | libdeflate-gzip | \
+	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_INITRAMFS :=
+endef
+TARGET_DEVICES += softbank_air-terminal-6
+
 define Device/teltonika_rutc50
   DEVICE_VENDOR := Teltonika
   DEVICE_MODEL := RUTC50

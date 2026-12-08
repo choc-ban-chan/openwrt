@@ -387,6 +387,12 @@ platform_do_upgrade() {
 		CI_ROOTPART="rootfs_2nd"
 		emmc_do_upgrade "$1"
 		;;
+	softbank,air-terminal-6)
+		CI_ROOTDEV="mmcblk0"
+		CI_KERNPART="openwrt_kernel"
+		CI_ROOTPART="openwrt_rootfs"
+		emmc_do_upgrade "$1"
+		;;
 	ubnt,unifi-6-plus)
 		CI_KERNPART="kernel0"
 		EMMC_ROOT_DEV="$(cmdline_get_var root)"
@@ -556,6 +562,7 @@ platform_copy_config() {
 	smartrg,sdg-8733a|\
 	smartrg,sdg-8734|\
 	smartrg,sdg-9000|\
+	softbank,air-terminal-6|\
 	ubnt,unifi-6-plus)
 		emmc_copy_config
 		;;
