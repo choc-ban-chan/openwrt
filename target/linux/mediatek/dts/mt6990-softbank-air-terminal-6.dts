@@ -1,0 +1,610 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Board wiring based on the MediaTek Air Terminal 6 source.
+ * Copyright (c) 2019 MediaTek Inc.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mediatek,mt6990-pinfunc.h>
+#include <dt-bindings/spmi/spmi.h>
+
+#include "mt6990.dtsi"
+
+/ {
+	compatible = "softbank,air-terminal-6", "mediatek,mt6990";
+	model = "SoftBank Air Terminal 6";
+
+	aliases {
+		label-mac-device = &gmac1;
+		led-boot = &led_status;
+		led-failsafe = &led_status;
+		led-running = &led_status;
+		led-upgrade = &led_status;
+		serial0 = &uart0;
+		serial1 = &uart1;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	firmware {
+		usb-calibration {
+			compatible = "mediatek,mt6990-usb-calibration";
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				usb2_calibration: usb2-calibration@0 {
+					reg = <0 4>;
+				};
+
+				usb3_calibration: usb3-calibration@4 {
+					reg = <4 4>;
+				};
+			};
+		};
+	};
+
+	gpio-keys-polled {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		button-level {
+			label = "level";
+			gpios = <&pio 28 GPIO_ACTIVE_LOW>;
+			linux,code = <BTN_0>;
+			debounce-interval = <60>;
+		};
+
+		button-reset {
+			label = "reset";
+			gpios = <&pio 29 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		button-wps {
+			label = "wps";
+			gpios = <&pio 1 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-0 {
+			color = <LED_COLOR_ID_AMBER>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <1>;
+			gpios = <&pio 198 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <1>;
+			gpios = <&pio 196 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-2 {
+			color = <LED_COLOR_ID_AMBER>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <2>;
+			gpios = <&pio 197 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-3 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <2>;
+			gpios = <&pio 199 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	usb_vbus: regulator-usb-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pio 46 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+};
+
+&eth {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio_pins>;
+	status = "okay";
+
+	gmac1: mac@1 {
+		compatible = "mediatek,eth-mac";
+		reg = <1>;
+		phy-mode = "2500base-x";
+		pcs-handle = <&sgmii1_pcs>;
+		nvmem-cells = <&lan_mac>;
+		nvmem-cell-names = "mac-address";
+
+		fixed-link {
+			speed = <2500>;
+			full-duplex;
+		};
+	};
+
+	mdio-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		switch@1f {
+			compatible = "mediatek,mt7531";
+			reg = <0x1f>;
+			/* The DSA driver drives the reset line low, then high. */
+			reset-gpios = <&pio 53 GPIO_ACTIVE_HIGH>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@1 {
+					reg = <1>;
+					label = "lan1";
+				};
+
+				port@2 {
+					reg = <2>;
+					label = "lan2";
+					nvmem-cells = <&wan_mac>;
+					nvmem-cell-names = "mac-address";
+				};
+
+				port@5 {
+					reg = <5>;
+					ethernet = <&gmac1>;
+					phy-mode = "2500base-x";
+
+					fixed-link {
+						speed = <2500>;
+						full-duplex;
+					};
+				};
+			};
+		};
+	};
+};
+
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins>;
+	status = "okay";
+
+	front_panel: gpio-expander@5b {
+		compatible = "awinic,aw9523-pinctrl";
+		reg = <0x5b>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&front_panel 0 0 16>;
+		reset-gpios = <&pio 11 GPIO_ACTIVE_LOW>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_WLAN;
+			max-brightness = <80>;
+		};
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_RED>;
+			function = "sim";
+			max-brightness = <80>;
+		};
+
+		led@2 {
+			reg = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim";
+			max-brightness = <80>;
+		};
+
+		led@3 {
+			reg = <3>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_MOBILE;
+			max-brightness = <80>;
+		};
+
+		led@4 {
+			reg = <4>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_MOBILE;
+			max-brightness = <80>;
+		};
+
+		led@5 {
+			reg = <5>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_MOBILE;
+			max-brightness = <80>;
+		};
+
+		led_status: led@6 {
+			reg = <6>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			max-brightness = <80>;
+		};
+
+		led@7 {
+			reg = <7>;
+			color = <LED_COLOR_ID_RED>;
+			function = "signal-strength";
+			function-enumerator = <1>;
+			max-brightness = <80>;
+		};
+
+		led@8 {
+			reg = <8>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_POWER;
+			max-brightness = <80>;
+		};
+
+		led@9 {
+			reg = <9>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			max-brightness = <80>;
+		};
+
+		led@a {
+			reg = <10>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_WLAN;
+			max-brightness = <80>;
+		};
+
+		led@b {
+			reg = <11>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			max-brightness = <80>;
+		};
+
+		led@c {
+			reg = <12>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = "signal-strength";
+			function-enumerator = <1>;
+			max-brightness = <80>;
+		};
+
+		led@d {
+			reg = <13>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = "signal-strength";
+			function-enumerator = <2>;
+			max-brightness = <80>;
+		};
+
+		led@e {
+			reg = <14>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = "signal-strength";
+			function-enumerator = <3>;
+			max-brightness = <80>;
+		};
+	};
+};
+
+&imp_iic_wrap1 {
+	status = "okay";
+};
+
+&mmc0 {
+	compatible = "softbank,air-terminal-6-mmc", "mediatek,mt6990-mmc";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc_default>;
+	pinctrl-1 = <&mmc_uhs>;
+	bus-width = <8>;
+	max-frequency = <26000000>;
+	card-power-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+	no-sd;
+	no-sdio;
+	non-removable;
+	status = "okay";
+
+	card@0 {
+		compatible = "mmc-card";
+		reg = <0>;
+
+		partitions {
+			compatible = "gpt-partitions";
+
+			block-partition-raw1 {
+				partname = "raw1";
+
+				nvmem-layout {
+					compatible = "softbank,air-terminal-6-raw1";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					lan_mac: mac-address {
+					};
+
+					wan_mac: wan-mac-address {
+					};
+
+					wifi_eeprom: eeprom@100000 {
+						reg = <0x100000 0x1e00>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&netsys_pd {
+	status = "okay";
+};
+
+&pcie0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_pins>;
+	status = "okay";
+
+	pcie@0,0 {
+		reg = <0 0 0 0 0>;
+		ranges;
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+
+		wifi@0,0 {
+			compatible = "pci14c3,7990";
+			reg = <0 0 0 0 0>;
+			nvmem-cells = <&wifi_eeprom>;
+			nvmem-cell-names = "eeprom";
+		};
+	};
+};
+
+&pcie0_pd {
+	status = "okay";
+};
+
+&pcie1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie1_pins>;
+	status = "okay";
+};
+
+&pcie1_pd {
+	status = "okay";
+};
+
+&pciephy0 {
+	status = "okay";
+};
+
+&pciephy1 {
+	status = "okay";
+};
+
+&pio {
+	i2c2_pins: i2c2-pins {
+		pins {
+			pinmux = <PINMUX_GPIO33__FUNC_SDA2>,
+				 <PINMUX_GPIO34__FUNC_SCL2>;
+		};
+	};
+
+	mdio_pins: mdio-pins {
+		pins {
+			pinmux = <PINMUX_GPIO48__FUNC_SMI_MDIO>,
+				 <PINMUX_GPIO49__FUNC_SMI_MDC>;
+		};
+	};
+
+	mmc_default: mmc-default-pins {
+		pins-clock {
+			pinmux = <PINMUX_GPIO206__FUNC_MSDC0_CLK>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-data {
+			pinmux = <PINMUX_GPIO210__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO209__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO208__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO207__FUNC_MSDC0_DAT3>,
+				 <PINMUX_GPIO203__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO202__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO201__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO200__FUNC_MSDC0_DAT7>,
+				 <PINMUX_GPIO205__FUNC_MSDC0_CMD>;
+			input-enable;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-reset {
+			pinmux = <PINMUX_GPIO204__FUNC_MSDC0_RSTB>;
+			bias-disable;
+		};
+	};
+
+	mmc_uhs: mmc-uhs-pins {
+		pins-clock {
+			pinmux = <PINMUX_GPIO206__FUNC_MSDC0_CLK>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+			drive-strength = <8>;
+		};
+
+		pins-data {
+			pinmux = <PINMUX_GPIO210__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO209__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO208__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO207__FUNC_MSDC0_DAT3>,
+				 <PINMUX_GPIO203__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO202__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO201__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO200__FUNC_MSDC0_DAT7>,
+				 <PINMUX_GPIO205__FUNC_MSDC0_CMD>;
+			input-enable;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+			drive-strength = <8>;
+		};
+
+		pins-reset {
+			pinmux = <PINMUX_GPIO204__FUNC_MSDC0_RSTB>;
+			bias-disable;
+			drive-strength = <8>;
+		};
+
+		pins-strobe {
+			pinmux = <PINMUX_GPIO211__FUNC_MSDC0_DSL>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+			drive-strength = <8>;
+		};
+	};
+
+	pcie0_pins: pcie0-pins {
+		pins {
+			pinmux = <PINMUX_GPIO54__FUNC_PCIE_PERESET_N_0P>,
+				 <PINMUX_GPIO55__FUNC_PCIE_WAKE_N_0P>,
+				 <PINMUX_GPIO56__FUNC_PCIE_CLKREQ_N_0P>;
+			bias-pull-up;
+			drive-strength = <4>;
+		};
+	};
+
+	pcie1_pins: pcie1-pins {
+		pins {
+			pinmux = <PINMUX_GPIO57__FUNC_PCIE_PERESET_N_1P>,
+				 <PINMUX_GPIO58__FUNC_PCIE_WAKE_N_1P>,
+				 <PINMUX_GPIO59__FUNC_PCIE_CLKREQ_N_1P>;
+			bias-pull-up;
+			drive-strength = <4>;
+		};
+	};
+
+	uart1_pins: uart1-pins {
+		pins-rx {
+			pinmux = <PINMUX_GPIO108__FUNC_URXD1>;
+			input-enable;
+		};
+
+		pins-tx {
+			pinmux = <PINMUX_GPIO107__FUNC_UTXD1>;
+		};
+	};
+
+	usb_host_pins: usb-host-pins {
+		pins {
+			pinmux = <PINMUX_GPIO100__FUNC_GPIO100>;
+			output-low;
+		};
+	};
+};
+
+&pmif {
+	status = "okay";
+
+	pmic@4 {
+		compatible = "mediatek,mt6361";
+		reg = <4 SPMI_USID>;
+
+		regulators {
+			vusb: ldo27 {
+				regulator-name = "vusb";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3600000>;
+			};
+		};
+	};
+};
+
+&sgmii1_pcs {
+	status = "okay";
+};
+
+&sgmii1_phy {
+	status = "okay";
+};
+
+&spm {
+	status = "okay";
+};
+
+&ssusb {
+	dr_mode = "host";
+	pinctrl-names = "default";
+	pinctrl-0 = <&usb_host_pins>;
+	vbus-supply = <&usb_vbus>;
+	vusb33-supply = <&vusb>;
+	status = "okay";
+
+	usb@11200000 {
+		vbus-supply = <&usb_vbus>;
+		vusb33-supply = <&vusb>;
+	};
+};
+
+&ssusb_phy_pd {
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&uart1 {
+	/* GPIO105 and GPIO106 control ESP32 boot mode and reset. */
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_pins>;
+	status = "okay";
+};
+
+&usb2_phy {
+	nvmem-cells = <&usb2_calibration>;
+	nvmem-cell-names = "calibration";
+};
+
+&usb3_phy {
+	nvmem-cells = <&usb3_calibration>;
+	nvmem-cell-names = "calibration";
+};
+
+&usb_phy {
+	status = "okay";
+};
+
+&vlpcfg {
+	status = "okay";
+};
+
+&vlpcksys {
+	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+&xfi1_phy_pd {
+	status = "okay";
+};
+
+&xfi_pll {
+	status = "okay";
+};

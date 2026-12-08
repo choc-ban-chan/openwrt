@@ -1,0 +1,157 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] mmc: mtk-sd: sequence card power on the Air Terminal 6
+
+Leave the eMMC power GPIO in its firmware state until the card clock
+is stopped. Keep the clock stopped during power-up and flush the clock
+write before switching power off. Use the fixed 1.8 V pin state and
+the board firmware's card OCR mask for this host.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -10,6 +10,7 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/dma-mapping.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/iopoll.h>
+ #include <linux/ioport.h>
+ #include <linux/irq.h>
+@@ -465,6 +466,7 @@ struct msdc_delay_phase {
+ };
+ 
+ struct msdc_host {
++	struct gpio_desc *card_power;
+ 	struct device *dev;
+ 	const struct mtk_mmc_compatible *dev_comp;
+ 	int cmd_rsp;
+@@ -1656,6 +1658,9 @@ static int msdc_ops_switch_volt(struct m
+ 	struct msdc_host *host = mmc_priv(mmc);
+ 	int ret;
+ 
++	if (host->card_power)
++		return ios->signal_voltage == MMC_SIGNAL_VOLTAGE_180 ? 0 : -EINVAL;
++
+ 	if (!IS_ERR(mmc->supply.vqmmc)) {
+ 		if (ios->signal_voltage != MMC_SIGNAL_VOLTAGE_330 &&
+ 		    ios->signal_voltage != MMC_SIGNAL_VOLTAGE_180) {
+@@ -1868,6 +1873,9 @@ static void msdc_init_hw(struct msdc_hos
+ 	u32 tune_reg = host->dev_comp->pad_tune_reg;
+ 	struct mmc_host *mmc = mmc_from_priv(host);
+ 
++	if (host->card_power)
++		msdc_set_mclk(host, MMC_TIMING_LEGACY, 0);
++
+ 	if (host->reset) {
+ 		reset_control_assert(host->reset);
+ 		usleep_range(10, 50);
+@@ -1885,11 +1893,13 @@ static void msdc_init_hw(struct msdc_hos
+ 		sdr_set_bits(host->base + MSDC_NEW_RX_CFG, MSDC_NEW_RX_PATH_SEL);
+ 	}
+ 
+-	/* Configure to MMC/SD mode, clock free running */
+-	sdr_set_bits(host->base + MSDC_CFG, MSDC_CFG_MODE | MSDC_CFG_CKPDN);
++	/* Configure MMC/SD mode without starting a GPIO-gated card. */
++	sdr_set_bits(host->base + MSDC_CFG, MSDC_CFG_MODE |
++		     (host->card_power ? 0 : MSDC_CFG_CKPDN));
+ 
+-	/* Reset */
+ 	msdc_reset_hw(host);
++	if (host->card_power)
++		sdr_clr_bits(host->base + MSDC_CFG, MSDC_CFG_CKPDN);
+ 
+ 	/* Disable and clear all interrupts */
+ 	writel(0, host->base + MSDC_INTEN);
+@@ -2139,6 +2149,14 @@ static void msdc_ops_set_ios(struct mmc_
+ 	/* Suspend/Resume will do power off/on */
+ 	switch (ios->power_mode) {
+ 	case MMC_POWER_UP:
++		if (host->card_power) {
++			msdc_init_hw(host);
++			ret = gpiod_set_value_cansleep(host->card_power, 1);
++			if (ret)
++				dev_err_ratelimited(host->dev, "cannot assert eMMC power GPIO: %d\n",
++						    ret);
++			return;
++		}
+ 		if (!IS_ERR(mmc->supply.vmmc)) {
+ 			msdc_init_hw(host);
+ 			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
+@@ -2159,6 +2177,16 @@ static void msdc_ops_set_ios(struct mmc_
+ 		}
+ 		break;
+ 	case MMC_POWER_OFF:
++		if (host->card_power) {
++			msdc_set_mclk(host, ios->timing, 0);
++			/* Complete the host clock write before deasserting the GPIO. */
++			readl(host->base + MSDC_CFG);
++			ret = gpiod_set_value_cansleep(host->card_power, 0);
++			if (ret)
++				dev_err_ratelimited(host->dev, "cannot deassert eMMC power GPIO: %d\n",
++						    ret);
++			return;
++		}
+ 		if (!IS_ERR(mmc->supply.vmmc))
+ 			mmc_regulator_set_ocr(mmc, mmc->supply.vmmc, 0);
+ 
+@@ -2970,6 +2998,33 @@ static int msdc_of_clock_parse(struct pl
+ 	return 0;
+ }
+ 
++static int msdc_setup_card_power(struct platform_device *pdev, struct mmc_host *mmc)
++{
++	struct msdc_host *host = mmc_priv(mmc);
++	struct device *dev = &pdev->dev;
++	int ret;
++
++	if (!of_device_is_compatible(dev->of_node, "softbank,air-terminal-6-mmc"))
++		return 0;
++
++	host->card_power = devm_gpiod_get(dev, "card-power", GPIOD_ASIS);
++	if (IS_ERR(host->card_power))
++		return dev_err_probe(dev, PTR_ERR(host->card_power),
++				     "cannot acquire eMMC power GPIO\n");
++
++	ret = pinctrl_select_state(host->pinctrl, host->pins_uhs);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot select fixed 1.8 V pins\n");
++
++	/* Keep the gate off until the card detection worker runs. */
++	mmc->caps2 |= MMC_CAP2_NO_PRESCAN_POWERUP;
++
++	/* The Air Terminal 6 firmware advertises these card VDD ranges. */
++	mmc->ocr_avail = MMC_VDD_28_29 | MMC_VDD_29_30 | MMC_VDD_30_31;
++
++	return 0;
++}
++
+ static int msdc_drv_probe(struct platform_device *pdev)
+ {
+ 	struct mmc_host *mmc;
+@@ -3046,6 +3101,10 @@ static int msdc_drv_probe(struct platfor
+ 		return PTR_ERR(host->pins_uhs);
+ 	}
+ 
++	ret = msdc_setup_card_power(pdev, mmc);
++	if (ret)
++		return ret;
++
+ 	/* Support for SDIO eint irq ? */
+ 	if ((mmc->pm_caps & MMC_PM_WAKE_SDIO_IRQ) && (mmc->pm_caps & MMC_PM_KEEP_POWER)) {
+ 		host->eint_irq = platform_get_irq_byname_optional(pdev, "sdio_wakeup");
+@@ -3124,6 +3183,14 @@ static int msdc_drv_probe(struct platfor
+ 		goto release_clk;
+ 	}
+ 	msdc_init_hw(host);
++	if (host->card_power) {
++		readl(host->base + MSDC_CFG);
++		ret = gpiod_direction_output(host->card_power, 0);
++		if (ret) {
++			dev_err_probe(&pdev->dev, ret, "cannot deassert eMMC power GPIO\n");
++			goto release;
++		}
++	}
+ 
+ 	if (mmc->caps2 & MMC_CAP2_CQE) {
+ 		host->cq_host = devm_kzalloc(mmc->parent,
