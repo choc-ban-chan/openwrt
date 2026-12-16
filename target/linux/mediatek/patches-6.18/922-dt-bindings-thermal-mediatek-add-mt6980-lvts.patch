@@ -1,0 +1,132 @@
+Subject: [PATCH] dt-bindings: thermal: mediatek: describe MT6980 LVTS
+
+The MT6980 LVTS on MT6990 uses two register banks, four clocks and
+one calibration cell. Allow the two interrupts described by the
+vendor device tree as well as polling-only systems. Keep the single
+interrupt and reset requirements for existing compatibles.
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/buildroot/openwrt/target/linux/gem6xxx/files-5.4/arch/arm64/boot/dts/mediatek/mt6990.dtsi
+---
+--- a/Documentation/devicetree/bindings/thermal/mediatek,lvts-thermal.yaml
++++ b/Documentation/devicetree/bindings/thermal/mediatek,lvts-thermal.yaml
+@@ -15,9 +15,15 @@
+   a Converter - Low Voltage Thermal Sensor converter (LVTS), and
+   a Digital controller (LVTS_CTRL).
+ 
++  MT6980 has AP and MCU banks with one interrupt per bank. Sensor 0 reports
++  the maximum of the available readings across both banks. Sensors 1
++  through 12 report individual points in the order defined by the
++  MediaTek LVTS thermal header.
++
+ properties:
+   compatible:
+     enum:
++      - mediatek,mt6980-lvts
+       - mediatek,mt7988-lvts-ap
+       - mediatek,mt8186-lvts
+       - mediatek,mt8188-lvts-ap
+@@ -28,13 +34,28 @@
+       - mediatek,mt8195-lvts-mcu
+ 
+   reg:
+-    maxItems: 1
++    minItems: 1
++    maxItems: 2
++
++  reg-names:
++    items:
++      - const: ap
++      - const: mcu
+ 
+   interrupts:
+-    maxItems: 1
++    minItems: 1
++    maxItems: 2
+ 
+   clocks:
+-    maxItems: 1
++    minItems: 1
++    maxItems: 4
++
++  clock-names:
++    items:
++      - const: mcu-bus
++      - const: mcu-sys
++      - const: ap-bus
++      - const: ap-sys
+ 
+   resets:
+     maxItems: 1
+@@ -61,8 +82,39 @@
+   - if:
+       properties:
+         compatible:
++          const: mediatek,mt6980-lvts
++    then:
++      properties:
++        reg:
++          minItems: 2
++        clocks:
++          minItems: 4
++        resets: false
++        interrupts:
++          minItems: 2
++      required:
++        - reg-names
++        - clock-names
++    else:
++      properties:
++        reg:
++          maxItems: 1
++        clocks:
++          maxItems: 1
++        interrupts:
++          maxItems: 1
++        reg-names: false
++        clock-names: false
++      required:
++        - interrupts
++        - resets
++
++  - if:
++      properties:
++        compatible:
+           contains:
+             enum:
++              - mediatek,mt6980-lvts
+               - mediatek,mt8188-lvts-ap
+               - mediatek,mt8188-lvts-mcu
+               - mediatek,mt8192-lvts-ap
+@@ -94,9 +146,7 @@
+ required:
+   - compatible
+   - reg
+-  - interrupts
+   - clocks
+-  - resets
+   - nvmem-cells
+   - nvmem-cell-names
+ 
+--- a/include/dt-bindings/thermal/mediatek,lvts-thermal.h
++++ b/include/dt-bindings/thermal/mediatek,lvts-thermal.h
+@@ -6,6 +6,20 @@
+ 
+ #ifndef __MEDIATEK_LVTS_DT_H
+ #define __MEDIATEK_LVTS_DT_H
++
++#define MT6980_SOC_MAX		0
++#define MT6980_CPU0		1
++#define MT6980_CPU1		2
++#define MT6980_CPU2		3
++#define MT6980_CPU3		4
++#define MT6980_GPU0		5
++#define MT6980_GPU1		6
++#define MT6980_INFRA		7
++#define MT6980_CONNSYS		8
++#define MT6980_MODEM0		9
++#define MT6980_MODEM1		10
++#define MT6980_MODEM2		11
++#define MT6980_MODEM3		12
+ 
+ #define MT7987_CPU		0
+ #define MT7987_ETH2P5G		1

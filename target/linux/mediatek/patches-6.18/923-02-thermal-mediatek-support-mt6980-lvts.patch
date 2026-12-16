@@ -1,0 +1,667 @@
+Subject: [PATCH] thermal: mediatek: support MT6980 LVTS on MT6990
+
+MT6990 can enter Linux with all three controllers idle, or with
+measurements and stage 3 protection already running. Only start an
+idle block at probe. Leave active banks untouched and skip unavailable
+sensors. Check protection independently of sample validity.
+
+Use the existing LVTS calibration reader, sample validity check and
+thermal zone registration. These sensors need a reciprocal conversion
+with a separate coefficient for each point. Report the hottest valid
+sample for the SoC zone as in the vendor driver.
+
+Individual zones and the maximum share measurement registers.
+Serialize their reads to avoid competing for fresh samples. Filtered
+samples can take longer than the default 400 us to become valid.
+Share a 30 ms polling budget across the maximum scan so a missing
+point cannot delay each subsequent read by another full timeout.
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/buildroot/openwrt/target/linux/gem6xxx/files-5.4/drivers/thermal/mediatek/soc_temp_lvts.c
+---
+--- a/drivers/thermal/mediatek/lvts_thermal.c
++++ b/drivers/thermal/mediatek/lvts_thermal.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
++ * MT6980 calibration and sensor layout: Copyright (c) 2020 MediaTek Inc.
+  * Copyright (c) 2023 MediaTek Inc.
+  * Author: Balsam CHIHI <bchihi@baylibre.com>
+  */
+@@ -12,6 +13,8 @@
+ #include <linux/interrupt.h>
+ #include <linux/iopoll.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
++#include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -130,6 +133,7 @@
+ 	const u32 *conn_cmd;
+ 	const u32 *init_cmd;
+ 	bool irq_enable;
++	bool mt6980;
+ 	int num_lvts_ctrl;
+ 	int num_conn_cmd;
+ 	int num_init_cmd;
+@@ -161,6 +165,7 @@
+ };
+ 
+ struct lvts_domain {
++	struct mt6980_lvts *monitor;
+ 	struct lvts_ctrl *lvts_ctrl;
+ 	struct reset_control *reset;
+ 	struct clk *clk;
+@@ -1339,6 +1344,575 @@
+ 	return lvts_debugfs_init(dev, lvts_td);
+ }
+ 
++enum mt6980_bank {
++	MT6980_AP,
++	MT6980_MCU,
++	MT6980_BANKS,
++};
++
++static const char * const mt6980_bank_names[MT6980_BANKS] = {
++	[MT6980_AP] = "ap",
++	[MT6980_MCU] = "mcu",
++};
++
++static const struct {
++	enum mt6980_bank bank;
++	unsigned int offset;
++	unsigned int r_word;
++	u8 id;
++	u16 period;	/* 256 reference clock cycles per unit */
++} mt6980_controllers[] = {
++	{ MT6980_MCU, 0x000, 1, 0x81, 88 },
++	{ MT6980_MCU, 0x100, 3, 0x82, 37 },
++	{ MT6980_AP,  0x400, 7, 0x89, 325 },
++};
++
++struct mt6980_sensor {
++	struct mutex *lock;
++	void __iomem *msr;
++	int coefficient;
++	u16 count_r;
++	u8 golden;
++};
++
++struct mt6980_lvts {
++	/* Individual zones and the maximum read the same measurement registers. */
++	struct mutex lock;
++	void __iomem *base[ARRAY_SIZE(mt6980_controllers)];
++	struct mt6980_sensor sensors[ARRAY_SIZE(mt6980_controllers)][LVTS_SENSOR_MAX];
++};
++
++/*
++ * Word 0 holds the mode and both golden temperatures. Each controller
++ * uses two words with a 16-bit reference count per sensing point.
++ * Only the MCU bank supports high-temperature calibration.
++ */
++static int mt6980_calibrate(struct mt6980_lvts *lvts, const __le32 *words, size_t len)
++{
++	unsigned int i, point;
++	u32 mode;
++
++	if (len != 9 * sizeof(*words))
++		return -EINVAL;
++
++	mode = le32_to_cpu(words[0]);
++	for (i = 0; i < ARRAY_SIZE(mt6980_controllers); i++) {
++		bool high = mt6980_controllers[i].bank == MT6980_MCU && (mode & BIT(31));
++		u8 golden = high ? (mode >> 8) & 0xff : mode & 0xff;
++
++		if (!golden)
++			return -ENODATA;
++
++		for (point = 0; point < LVTS_SENSOR_MAX; point++) {
++			struct mt6980_sensor *sensor = &lvts->sensors[i][point];
++			unsigned int word = mt6980_controllers[i].r_word + point / 2;
++			u16 r = le32_to_cpu(words[word]) >> (16 * (point % 2));
++			int coefficient;
++
++			if (!r)
++				return -ENODATA;
++
++			if (high)
++				coefficient = 109280 + (int)div_u64(170000ULL * r, 18302);
++			else
++				coefficient = -55720 + (int)div_u64(280000ULL * r, 14698);
++
++			if (coefficient <= 0)
++				return -ERANGE;
++
++			sensor->coefficient = coefficient;
++			sensor->count_r = r;
++			sensor->golden = golden;
++		}
++	}
++
++	return 0;
++}
++
++#define MT6980_ENABLED_POINTS	GENMASK(LVTS_SENSOR_MAX - 1, 0)
++
++/*
++ * MT6980 device programming data: Copyright (c) 2020 MediaTek Inc.
++ * 2026-12-15: Adapted the MT6980 cold-start sequence to lvts_thermal.
++ */
++
++#define MT6980_CONFIG_START	BIT(24)
++#define MT6980_CONFIG_WRITE	(GENMASK(31, 30) | MT6980_CONFIG_START | GENMASK(17, 16))
++#define MT6980_CONFIG_ID	(GENMASK(31, 30) | BIT(26) | MT6980_CONFIG_START | BIT(17))
++#define MT6980_MSR_BUSY		(BIT(10) | BIT(7) | BIT(0))
++#define MT6980_MON_SINGLE	BIT(9)
++
++static int mt6980_xfer(void __iomem *base, u32 cmd)
++{
++	u32 status;
++
++	writel(cmd, LVTS_CONFIG(base));
++	udelay(5);
++
++	return readl_poll_timeout(LVTS_CONFIG(base), status,
++				  !(status & MT6980_CONFIG_START), 2, 200);
++}
++
++static int mt6980_wait_idle(void __iomem *base)
++{
++	u32 status;
++
++	return readl_poll_timeout(LVTS_MSRCTL1(base), status,
++				  !(status & MT6980_MSR_BUSY), 2, 200);
++}
++
++static int mt6980_connect(void __iomem *base, u8 id)
++{
++	int ret;
++
++	if (readl(LVTS_CLKEN(base)))
++		return -EBUSY;
++	writel(BIT(0), LVTS_CLKEN(base));
++	if (readl(LVTS_CLKEN(base)) != BIT(0))
++		return -EIO;
++
++	/* Recheck after the local clock starts, before the first device command. */
++	if (readl(LVTS_MONCTL0(base)) || readl(LVTS_MONINT(base)) ||
++	    readl(LVTS_PROTCTL(base)) || readl(LVTS_PROTTC(base)))
++		return -EBUSY;
++	ret = mt6980_wait_idle(base);
++	if (ret)
++		return ret;
++
++	ret = mt6980_xfer(base, MT6980_CONFIG_WRITE | 0xffff);
++	if (ret)
++		return ret;
++
++	ret = mt6980_xfer(base, MT6980_CONFIG_ID | 0xfc55);
++	if (ret)
++		return ret;
++
++	return (readl(LVTS_ID(base)) & GENMASK(7, 0)) == id ? 0 : -ENODEV;
++}
++
++static int mt6980_configure(void __iomem *base, u16 period)
++{
++	int ret;
++
++	/* Single measurements, four filtered points per group. */
++	ret = mt6980_xfer(base, MT6980_CONFIG_WRITE | 0x06f8);
++	if (ret)
++		return ret;
++
++	writel(LVTS_TSSEL_CONF, LVTS_TSSEL(base));
++	writel(LVTS_CALSCALE_CONF, LVTS_CALSCALE(base));
++	writel(BIT(20) | period, LVTS_MONCTL1(base));
++	writel(BIT(16) | 1, LVTS_MONCTL2(base));
++	writel(0, LVTS_MSRCTL0(base));
++
++	return 0;
++}
++
++/*
++ * Only for cold hardware with exclusive ownership and independent
++ * protection. Never infer those conditions from a failed validation.
++ * This preparation step leaves scanning disabled.
++ */
++static int mt6980_prepare(struct mt6980_lvts *lvts)
++{
++	/* Register in the high byte, value in the low byte. */
++	static const u16 analog[] = {
++		0x0300, 0x07a6, 0x0500, 0x0447, /* timing and counting window */
++		0x0a30, 0x0b03, 0x0cff, 0x0995, 0x08f1, /* converter and chopper */
++	};
++	unsigned int i, j;
++	int ret;
++
++	/* Check all three controllers before changing any of them. */
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		void __iomem *base = lvts->base[i];
++
++		if (readl(LVTS_MONCTL0(base)) || readl(LVTS_MONINT(base)) ||
++		    readl(LVTS_PROTCTL(base)) || readl(LVTS_PROTTC(base)))
++			return -EBUSY;
++
++		ret = mt6980_wait_idle(base);
++		if (ret)
++			return ret;
++	}
++
++	/* Complete each phase across both banks before starting the next. */
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		ret = mt6980_connect(lvts->base[i], mt6980_controllers[i].id);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		for (j = 0; j < ARRAY_SIZE(analog); j++) {
++			ret = mt6980_xfer(lvts->base[i], MT6980_CONFIG_WRITE | analog[j]);
++			if (ret)
++				return ret;
++		}
++	}
++
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		/* Automatic reference clock calibration. */
++		ret = mt6980_xfer(lvts->base[i], MT6980_CONFIG_WRITE | 0x0e01);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		for (j = 0; j < LVTS_SENSOR_MAX; j++) {
++			void __iomem *edata = LVTS_EDATA00(lvts->base[i]) + j * sizeof(u32);
++			u16 count = lvts->sensors[i][j].count_r;
++
++			writel(count, edata);
++			if (readl(edata) != count)
++				return -EIO;
++		}
++	}
++
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++)
++		writel(MT6980_MON_SINGLE, LVTS_MONCTL0(lvts->base[i]));
++
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		ret = mt6980_wait_idle(lvts->base[i]);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		ret = mt6980_configure(lvts->base[i], mt6980_controllers[i].period);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++#define MT6980_RESET_TEMP_MC	117000
++#define MT6980_TRIP_BIAS	GENMASK(13, 0)
++#define MT6980_STAGE3		BIT(31)
++
++/* Compute every limit first. A partially initialized bank cannot be retried. */
++static int mt6980_trip_code(const struct mt6980_sensor *sensor, u32 *raw)
++{
++	int slope = sensor->coefficient;
++	int delta = MT6980_RESET_TEMP_MC - 500 * sensor->golden;
++	u64 code;
++
++	if (slope <= 0 || !sensor->golden || !sensor->count_r || slope + delta <= 0)
++		return -EINVAL;
++
++	code = div_u64((u64)slope << 14, slope + delta);
++	if (!code || code > GENMASK(15, 0))
++		return -ERANGE;
++
++	*raw = code;
++	return 0;
++}
++
++static const u8 mt6980_trip_point[] = { 0, 3, 2 };
++
++/* A working sensor does not imply that stage 3 is armed. */
++static bool mt6980_trip_matches(struct mt6980_lvts *lvts, unsigned int index)
++{
++	void __iomem *base = lvts->base[index];
++	unsigned int point = mt6980_trip_point[index];
++	u32 code;
++
++	if (mt6980_trip_code(&lvts->sensors[index][point], &code))
++		return false;
++
++	return (readl(LVTS_MONINT(base)) & MT6980_STAGE3) &&
++	       readl(LVTS_PROTCTL(base)) == (2 * point + 1) << 17 &&
++	       readl(LVTS_PROTTC(base)) == code;
++}
++
++static int mt6980_write_checked(void __iomem *addr, u32 value)
++{
++	writel(value, addr);
++	return readl(addr) == value ? 0 : -EIO;
++}
++
++/* Only valid after mt6980_prepare() verified a previously idle controller. */
++static int mt6980_set_trip(void __iomem *base, unsigned int point, u32 code)
++{
++	u32 selector = (2 * point + 1) << 17;
++	int ret;
++
++	ret = mt6980_write_checked(LVTS_PROTCTL(base), MT6980_TRIP_BIAS);
++	if (ret)
++		return ret;
++	ret = mt6980_write_checked(LVTS_MONINT(base), 0);
++	if (ret)
++		return ret;
++	ret = mt6980_write_checked(LVTS_PROTCTL(base), selector | MT6980_TRIP_BIAS);
++	if (ret)
++		return ret;
++	ret = mt6980_write_checked(LVTS_PROTTC(base), code);
++	if (ret)
++		return ret;
++	ret = mt6980_write_checked(LVTS_MONINT(base), MT6980_STAGE3);
++	if (ret)
++		return ret;
++
++	return mt6980_write_checked(LVTS_PROTCTL(base), selector);
++}
++
++/* No automatic fallback on a failed firmware handoff. */
++static int mt6980_start_idle(struct mt6980_lvts *lvts)
++{
++	u32 limits[ARRAY_SIZE(mt6980_controllers)];
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(limits); i++) {
++		ret = mt6980_trip_code(&lvts->sensors[i][mt6980_trip_point[i]], &limits[i]);
++		if (ret)
++			return ret;
++	}
++
++	ret = mt6980_prepare(lvts);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(limits); i++) {
++		ret = mt6980_write_checked(LVTS_MONCTL0(lvts->base[i]),
++					   MT6980_MON_SINGLE | GENMASK(3, 0));
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(limits); i++) {
++		ret = mt6980_set_trip(lvts->base[i], mt6980_trip_point[i], limits[i]);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++/* Only called during the initial probe, never on resume. */
++static int mt6980_init_controllers(struct mt6980_lvts *lvts)
++{
++	unsigned int i;
++	u32 state = 0;
++
++	for (i = 0; i < ARRAY_SIZE(lvts->base); i++) {
++		u32 clk = readl(LVTS_CLKEN(lvts->base[i]));
++
++		if (clk & ~BIT(0))
++			return -EBUSY;
++		state |= clk;
++	}
++
++	if (state)
++		return 0;
++
++	return mt6980_start_idle(lvts);
++}
++
++static int mt6980_check_controller(struct mt6980_lvts *lvts, unsigned int index)
++{
++	void __iomem *base = lvts->base[index];
++	unsigned int point;
++
++	/* Do not trust retained channel data on a stopped controller. */
++	if (readl(LVTS_CLKEN(base)) != BIT(0))
++		return -ENODEV;
++
++	if ((readl(LVTS_MONCTL0(base)) & MT6980_ENABLED_POINTS) != MT6980_ENABLED_POINTS ||
++	    readl(LVTS_TSSEL(base)) != LVTS_TSSEL_CONF ||
++	    readl(LVTS_CALSCALE(base)) != LVTS_CALSCALE_CONF)
++		return -ENODEV;
++
++	for (point = 0; point < LVTS_SENSOR_MAX; point++)
++		if (readl(LVTS_EDATA00(base) + 4 * point) != lvts->sensors[index][point].count_r)
++			return -EINVAL;
++
++	return 0;
++}
++
++/*
++ * The AP controller samples four filtered points at about 3.2 ms
++ * intervals. Allow two scans for overlapping zone reads, sharing the
++ * budget across all points when reading the maximum.
++ */
++#define MT6980_SCAN_TIMEOUT_US 30000
++
++static int mt6980_read_point(const struct mt6980_sensor *sensor, int *temp,
++			     unsigned int timeout_us)
++{
++	void __iomem *msr = READ_ONCE(sensor->msr);
++	u32 raw;
++	s64 value;
++	int ret;
++
++	if (!msr)
++		return -EAGAIN;
++
++	ret = lvts_read_raw(msr, &raw, timeout_us);
++	if (ret)
++		return ret;
++	if (!raw)
++		return -EAGAIN;
++
++	/* MT6980 conversion is reciprocal and uses a slope per sensing point. */
++	value = (s64)div_u64((u64)sensor->coefficient << 14, raw);
++	value += sensor->golden * 500 - sensor->coefficient;
++	if (value < -273150 || value > INT_MAX)
++		return -ERANGE;
++
++	*temp = value;
++	return 0;
++}
++
++static int mt6980_get_temp(struct thermal_zone_device *tz, int *temp)
++{
++	struct mt6980_sensor *sensor = thermal_zone_device_priv(tz);
++
++	guard(mutex)(sensor->lock);
++	return mt6980_read_point(sensor, temp, MT6980_SCAN_TIMEOUT_US);
++}
++
++static int mt6980_get_max_temp(struct thermal_zone_device *tz, int *temp)
++{
++	struct mt6980_lvts *lvts = thermal_zone_device_priv(tz);
++	unsigned int i, j;
++	int highest = INT_MIN;
++	ktime_t end;
++
++	guard(mutex)(&lvts->lock);
++	end = ktime_add_us(ktime_get(), MT6980_SCAN_TIMEOUT_US);
++
++	/* One unavailable point must not mask a hot sample on another. */
++	for (i = 0; i < ARRAY_SIZE(lvts->sensors); i++) {
++		for (j = 0; j < LVTS_SENSOR_MAX; j++) {
++			s64 left = ktime_us_delta(end, ktime_get());
++			int sample;
++
++			/* A zero timeout would poll indefinitely. */
++			if (!mt6980_read_point(&lvts->sensors[i][j], &sample, max_t(s64, left, 1)))
++				highest = max(highest, sample);
++		}
++	}
++	if (highest == INT_MIN)
++		return -EAGAIN;
++
++	*temp = highest;
++	return 0;
++}
++
++static const struct thermal_zone_device_ops mt6980_thermal_ops = {
++	.get_temp = mt6980_get_temp,
++};
++
++static const struct thermal_zone_device_ops mt6980_max_ops = {
++	.get_temp = mt6980_get_max_temp,
++};
++
++static int mt6980_validate(struct device *dev, struct mt6980_lvts *lvts)
++{
++	unsigned int i, j;
++	int err = 0;
++
++	for (i = 0; i < ARRAY_SIZE(mt6980_controllers); i++) {
++		int ret = mt6980_check_controller(lvts, i);
++
++		if (ret) {
++			dev_err(dev, "LVTS controller %u configuration mismatch (%d)\n", i, ret);
++			err = ret;
++		} else if (!mt6980_trip_matches(lvts, i)) {
++			dev_warn(dev, "LVTS controller %u stage 3 configuration differs\n", i);
++		}
++		for (j = 0; j < LVTS_SENSOR_MAX; j++) {
++			void __iomem *msr = LVTS_MSR0(lvts->base[i]) + j * sizeof(u32);
++
++			WRITE_ONCE(lvts->sensors[i][j].msr, ret ? NULL : msr);
++		}
++	}
++
++	return err;
++}
++
++static int mt6980_lvts_probe(struct platform_device *pdev, struct lvts_domain *domain,
++			     const struct lvts_data *data)
++{
++	struct device *dev = &pdev->dev;
++	struct clk_bulk_data *clocks;
++	struct thermal_zone_device *tz;
++	struct mt6980_lvts *lvts;
++	void __iomem *banks[MT6980_BANKS];
++	unsigned int i;
++	int ret;
++
++	lvts = devm_kzalloc(dev, sizeof(*lvts), GFP_KERNEL);
++	if (!lvts)
++		return -ENOMEM;
++
++	mutex_init(&lvts->lock);
++	ret = lvts_calibration_read(dev, domain, data);
++	if (ret)
++		return ret;
++
++	ret = mt6980_calibrate(lvts, (const __le32 *)domain->calib, domain->calib_len);
++	if (ret)
++		return dev_err_probe(dev, ret, "Invalid LVTS calibration\n");
++	devm_kfree(dev, domain->calib);
++
++	for (i = 0; i < ARRAY_SIZE(banks); i++) {
++		banks[i] = devm_platform_ioremap_resource_byname(pdev, mt6980_bank_names[i]);
++		if (IS_ERR(banks[i]))
++			return PTR_ERR(banks[i]);
++	}
++
++	ret = devm_clk_bulk_get_all_enabled(dev, &clocks);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to enable LVTS clocks\n");
++	if (ret != 4)
++		return dev_err_probe(dev, -EINVAL, "Expected four LVTS clocks\n");
++
++	for (i = 0; i < ARRAY_SIZE(mt6980_controllers); i++) {
++		void __iomem *bank = banks[mt6980_controllers[i].bank];
++
++		lvts->base[i] = bank + mt6980_controllers[i].offset;
++	}
++
++	ret = mt6980_init_controllers(lvts);
++	if (ret)
++		return dev_err_probe(dev, ret, "Failed to start LVTS controllers\n");
++
++	/* Leave active controllers clocked on a partial handoff. Validation
++	 * excludes stopped or misconfigured banks from temperature reads.
++	 */
++	mt6980_validate(dev, lvts);
++
++	for (i = 0; i < ARRAY_SIZE(lvts->sensors); i++) {
++		unsigned int j;
++
++		for (j = 0; j < LVTS_SENSOR_MAX; j++) {
++			struct mt6980_sensor *sensor = &lvts->sensors[i][j];
++			unsigned int id = MT6980_CPU0 + i * LVTS_SENSOR_MAX + j;
++
++			sensor->lock = &lvts->lock;
++			tz = lvts_register_zone(dev, id, sensor, &mt6980_thermal_ops);
++			if (IS_ERR(tz) && PTR_ERR(tz) != -ENODEV)
++				return dev_err_probe(dev, PTR_ERR(tz),
++						     "Sensor %u registration failed\n", id);
++		}
++	}
++
++	tz = lvts_register_zone(dev, MT6980_SOC_MAX, lvts, &mt6980_max_ops);
++	if (IS_ERR(tz))
++		return dev_err_probe(dev, PTR_ERR(tz), "Maximum zone registration failed\n");
++
++	domain->monitor = lvts;
++	platform_set_drvdata(pdev, domain);
++	return 0;
++}
++
++static const struct lvts_data mt6980_lvts_data = {
++	.mt6980 = true,
++};
++
+ static int lvts_probe(struct platform_device *pdev)
+ {
+ 	const struct lvts_data *lvts_data;
+@@ -1354,6 +1928,9 @@
+ 	lvts_data = of_device_get_match_data(dev);
+ 	if (!lvts_data)
+ 		return -ENODEV;
++
++	if (lvts_data->mt6980)
++		return mt6980_lvts_probe(pdev, lvts_td, lvts_data);
+ 
+ 	lvts_td->clk = devm_clk_get_enabled(dev, NULL);
+ 	if (IS_ERR(lvts_td->clk))
+@@ -1460,6 +2037,8 @@
+ 	int i;
+ 
+ 	lvts_td = dev_get_drvdata(dev);
++	if (lvts_td->monitor)
++		return 0;
+ 
+ 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
+ 		lvts_ctrl_monitor_enable(dev, &lvts_td->lvts_ctrl[i], false);
+@@ -1478,6 +2057,9 @@
+ 	int i, ret;
+ 
+ 	lvts_td = dev_get_drvdata(dev);
++
++	if (lvts_td->monitor)
++		return mt6980_validate(dev, lvts_td->monitor);
+ 
+ 	ret = clk_prepare_enable(lvts_td->clk);
+ 	if (ret)
+@@ -1935,6 +2517,7 @@
+ };
+ 
+ static const struct of_device_id lvts_of_match[] = {
++	{ .compatible = "mediatek,mt6980-lvts", .data = &mt6980_lvts_data },
+ 	{ .compatible = "mediatek,mt7987-lvts-ap", .data = &mt7987_lvts_ap_data },
+ 	{ .compatible = "mediatek,mt7988-lvts-ap", .data = &mt7988_lvts_ap_data },
+ 	{ .compatible = "mediatek,mt8186-lvts", .data = &mt8186_lvts_data },
