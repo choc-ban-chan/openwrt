@@ -1,0 +1,99 @@
+Subject: [PATCH] thermal: mediatek: factor out LVTS sampling and zone registration
+
+Separate the valid-bit poll from the linear temperature conversion.
+Share zone registration and hwmon setup with controllers that need
+a different conversion. Pass the timeout to the helper so
+existing controllers keep their polling limits and error handling.
+---
+--- a/drivers/thermal/mediatek/lvts_thermal.c
++++ b/drivers/thermal/mediatek/lvts_thermal.c
+@@ -291,13 +291,8 @@
+ 	return raw_temp;
+ }
+ 
+-static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
++static int lvts_read_raw(void __iomem *msr, u32 *raw, unsigned int timeout_us)
+ {
+-	struct lvts_sensor *lvts_sensor = thermal_zone_device_priv(tz);
+-	struct lvts_ctrl *lvts_ctrl = container_of(lvts_sensor, struct lvts_ctrl,
+-						   sensors[lvts_sensor->id]);
+-	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
+-	void __iomem *msr = lvts_sensor->msr;
+ 	u32 value;
+ 	int rc;
+ 
+@@ -313,7 +308,7 @@
+ 	 * 15-0	: Raw temperature
+ 	 */
+ 	rc = readl_poll_timeout(msr, value, value & BIT(16),
+-				LVTS_MSR_READ_WAIT_US, LVTS_MSR_READ_TIMEOUT_US);
++				LVTS_MSR_READ_WAIT_US, timeout_us);
+ 
+ 	/*
+ 	 * As the thermal zone temperature will read before the
+@@ -329,7 +324,24 @@
+ 	if (rc)
+ 		return -EAGAIN;
+ 
+-	*temp = lvts_raw_to_temp(value & 0xFFFF, lvts_data->temp_factor);
++	*raw = value & GENMASK(15, 0);
++	return 0;
++}
++
++static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
++{
++	struct lvts_sensor *lvts_sensor = thermal_zone_device_priv(tz);
++	struct lvts_ctrl *lvts_ctrl = container_of(lvts_sensor, struct lvts_ctrl,
++						   sensors[lvts_sensor->id]);
++	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
++	u32 raw;
++	int ret;
++
++	ret = lvts_read_raw(lvts_sensor->msr, &raw, LVTS_MSR_READ_TIMEOUT_US);
++	if (ret)
++		return ret;
++
++	*temp = lvts_raw_to_temp(raw, lvts_data->temp_factor);
+ 
+ 	return 0;
+ }
+@@ -1156,6 +1168,19 @@
+ 	return lvts_irq_init(lvts_ctrl);
+ }
+ 
++static struct thermal_zone_device *
++lvts_register_zone(struct device *dev, int id, void *data,
++		   const struct thermal_zone_device_ops *ops)
++{
++	struct thermal_zone_device *tz;
++
++	tz = devm_thermal_of_zone_register(dev, id, data, ops);
++	if (!IS_ERR(tz))
++		devm_thermal_add_hwmon_sysfs(dev, tz);
++
++	return tz;
++}
++
+ static int lvts_ctrl_start(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+ {
+ 	struct lvts_sensor *lvts_sensors = lvts_ctrl->sensors;
+@@ -1176,8 +1201,8 @@
+ 
+ 		int dt_id = lvts_sensors[i].dt_id;
+ 
+-		tz = devm_thermal_of_zone_register(dev, dt_id, &lvts_sensors[i],
+-						   &lvts_ops);
++		tz = lvts_register_zone(dev, dt_id, &lvts_sensors[i],
++					&lvts_ops);
+ 		if (IS_ERR(tz)) {
+ 			/*
+ 			 * This thermal zone is not described in the
+@@ -1190,8 +1215,6 @@
+ 			return PTR_ERR(tz);
+ 		}
+ 
+-		devm_thermal_add_hwmon_sysfs(dev, tz);
+-
+ 		/*
+ 		 * The thermal zone pointer will be needed in the
+ 		 * interrupt handler, we store it in the sensor
