@@ -117,6 +117,22 @@
 	};
 };
 
+&cpu0 {
+	cpu-supply = <&mt6319_vbuck3>;
+};
+
+&cpu1 {
+	cpu-supply = <&mt6319_vbuck3>;
+};
+
+&cpu2 {
+	cpu-supply = <&mt6319_vbuck3>;
+};
+
+&cpu3 {
+	cpu-supply = <&mt6319_vbuck3>;
+};
+
 &eth {
 	pinctrl-names = "default";
 	pinctrl-0 = <&mdio_pins>;
@@ -494,6 +510,18 @@
 				regulator-name = "vusb";
 				regulator-min-microvolt = <1200000>;
 				regulator-max-microvolt = <3600000>;
+			};
+		};
+	};
+
+	pmic@6 {
+		compatible = "mediatek,mt6319-regulator", "mediatek,mt6315-regulator";
+		reg = <6 SPMI_USID>;
+
+		regulators {
+			mt6319_vbuck3: vbuck3 {
+				regulator-name = "vproc";
+				regulator-always-on;
 			};
 		};
 	};
