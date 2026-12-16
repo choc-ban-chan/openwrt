@@ -13,6 +13,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/power/mediatek,mt6990-power.h>
+#include <dt-bindings/thermal/mediatek,lvts-thermal.h>
 
 / {
 	#address-cells = <2>;
@@ -83,6 +84,70 @@
 	psci {
 		compatible = "arm,psci-1.0";
 		method = "smc";
+	};
+
+	thermal-zones {
+		soc-thermal {
+			polling-delay = <100>;
+			thermal-sensors = <&lvts MT6980_SOC_MAX>;
+			critical-action = "shutdown";
+
+			trips {
+				soc-critical {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		cpu0-thermal {
+			thermal-sensors = <&lvts MT6980_CPU0>;
+		};
+
+		cpu1-thermal {
+			thermal-sensors = <&lvts MT6980_CPU1>;
+		};
+
+		cpu2-thermal {
+			thermal-sensors = <&lvts MT6980_CPU2>;
+		};
+
+		cpu3-thermal {
+			thermal-sensors = <&lvts MT6980_CPU3>;
+		};
+
+		gpu0-thermal {
+			thermal-sensors = <&lvts MT6980_GPU0>;
+		};
+
+		gpu1-thermal {
+			thermal-sensors = <&lvts MT6980_GPU1>;
+		};
+
+		infra-thermal {
+			thermal-sensors = <&lvts MT6980_INFRA>;
+		};
+
+		connsys-thermal {
+			thermal-sensors = <&lvts MT6980_CONNSYS>;
+		};
+
+		modem0-thermal {
+			thermal-sensors = <&lvts MT6980_MODEM0>;
+		};
+
+		modem1-thermal {
+			thermal-sensors = <&lvts MT6980_MODEM1>;
+		};
+
+		modem2-thermal {
+			thermal-sensors = <&lvts MT6980_MODEM2>;
+		};
+
+		modem3-thermal {
+			thermal-sensors = <&lvts MT6980_MODEM3>;
+		};
 	};
 
 	soc {
@@ -175,6 +240,22 @@
 			interrupts = <GIC_SPI 234 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&pericfg CLK_PERAO_UART2>;
 			clock-names = "baud", "bus";
+			status = "disabled";
+		};
+
+		lvts: thermal-sensor@1100b000 {
+			compatible = "mediatek,mt6980-lvts";
+			reg = <0 0x1100b000 0 0x1000>,
+			      <0 0x1100c000 0 0x1000>;
+			reg-names = "ap", "mcu";
+			clocks = <&pericfg CLK_PERAO_PTP_THERM_MCU_BCLK>,
+				 <&pericfg CLK_PERAO_PTP_THERM_MCU_SYS>,
+				 <&pericfg CLK_PERAO_PTP_THERM_BCLK>,
+				 <&pericfg CLK_PERAO_PTP_THERM_SYS>;
+			clock-names = "mcu-bus", "mcu-sys", "ap-bus", "ap-sys";
+			nvmem-cells = <&lvts_calibration>;
+			nvmem-cell-names = "lvts-calib-data-1";
+			#thermal-sensor-cells = <1>;
 			status = "disabled";
 		};
 
@@ -464,6 +545,17 @@
 			usb3_rx: usb3-rx@4,0 {
 				reg = <4 1>;
 				bits = <0 4>;
+			};
+		};
+
+		efuse@11d50ba8 {
+			compatible = "mediatek,mt6990-efuse", "mediatek,efuse";
+			reg = <0 0x11d50ba8 0 0x24>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			lvts_calibration: calib@0 {
+				reg = <0 0x24>;
 			};
 		};
 
