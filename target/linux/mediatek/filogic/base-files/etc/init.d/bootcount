@@ -3,8 +3,60 @@
 
 START=99
 
+# The 512-byte BCAB record at offset 2048 in misc holds retries at 13 (A) and 18 (B).
+air6_read_bootctrl() {
+	hexdump -v -s 2048 -n 512 -e '1/1 "%02x"' "$1"
+}
+
+air6_reset_bootcount() {
+	local device before expected after slot offset pos
+
+	# RAM boots also count towards the stock firmware fallback limit.
+	# Skip ambiguous command lines to avoid clearing the wrong slot.
+	slot="$(awk '{
+		for (i = 1; i <= NF; i++) {
+			if ($i == "--") break
+			if ($i ~ /"/) exit 1
+			if ($i ~ /^bootslot(=|$)/) print $i
+		}
+	}' /proc/cmdline)" || return 0
+	case "$slot" in
+		bootslot=a) offset=13 ;;
+		bootslot=b) offset=18 ;;
+		*) return 0 ;;
+	esac
+
+	device="$(find_mmc_part misc mmcblk0)"
+	[ -b "$device" ] || return 1
+	before="$(air6_read_bootctrl "$device")" || return 1
+	# BCAB magic and version at byte 4. Two hex digits per byte.
+	[ "${#before}" = 1024 ] && [ "${before:8:16}" = 4243414201020000 ] || return 1
+
+	# Each retry byte is followed by the successful-boot flag.
+	# Clear retries 1-3 only for a slot already marked successful.
+	pos=$((offset * 2))
+	case "${before:$pos:2}:${before:$((pos + 2)):2}" in
+		00:01) return 0 ;;
+		0[1-3]:01) ;;
+		*) return 1 ;;
+	esac
+	expected="${before:0:$pos}00${before:$((pos + 2))}"
+	# Skip the write if the record changed since the first read.
+	after="$(air6_read_bootctrl "$device")" || return 1
+	[ "$after" = "$before" ] || return 1
+	printf '\000' | dd of="$device" bs=1 seek=$((2048 + offset)) count=1 conv=notrunc,fsync 2>/dev/null || return 1
+	after="$(air6_read_bootctrl "$device")" || return 1
+	[ "$after" = "$expected" ]
+}
+
 boot() {
 	case $(board_name) in
+	softbank,air-terminal-6)
+		air6_reset_bootcount || {
+			logger -t bootcount "Failed to acknowledge the Air Terminal 6 boot slot"
+			return 1
+		}
+		;;
 	xiaomi,mi-router-ax3000t)
 		. /lib/upgrade/common.sh
 		[ "$(rootfs_type)" = "tmpfs" ] && \
