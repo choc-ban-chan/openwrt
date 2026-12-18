@@ -1,0 +1,32 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: thermal: mediatek: add MT6980 LVTS sensor IDs
+
+Use ID 0 for the maximum reading and IDs 1 through 12 for individual
+sensors on MT6990.
+
+Link: https://github.com/soralis0912/SBA6D-OSS/blob/c7508cb46a6f51c9873604d6a94c94d5c433a8b6/buildroot/openwrt/target/linux/gem6xxx/files-5.4/arch/arm64/boot/dts/mediatek/mt6990.dtsi
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/include/dt-bindings/thermal/mediatek,lvts-thermal.h
++++ b/include/dt-bindings/thermal/mediatek,lvts-thermal.h
+@@ -6,6 +6,20 @@
+ 
+ #ifndef __MEDIATEK_LVTS_DT_H
+ #define __MEDIATEK_LVTS_DT_H
++
++#define MT6980_SOC_MAX		0
++#define MT6980_CPU0		1
++#define MT6980_CPU1		2
++#define MT6980_CPU2		3
++#define MT6980_CPU3		4
++#define MT6980_GPU0		5
++#define MT6980_GPU1		6
++#define MT6980_INFRA		7
++#define MT6980_CONNSYS		8
++#define MT6980_MODEM0		9
++#define MT6980_MODEM1		10
++#define MT6980_MODEM2		11
++#define MT6980_MODEM3		12
+ 
+ #define MT7987_CPU		0
+ #define MT7987_ETH2P5G		1
