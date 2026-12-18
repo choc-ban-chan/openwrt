@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+START=11
+
+boot() {
+	local governor=/sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+
+	[ "$(board_name)" = "softbank,air-terminal-6" ] || return 0
+	[ -f "$governor" ] || return 1
+	[ "$(cat "$governor")" = "userspace" ] || return 0
+	echo schedutil > "$governor"
+}

@@ -24,32 +24,36 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		cpu@0 {
+		cpu0: cpu@0 {
 			compatible = "arm,cortex-a55";
 			reg = <0x000>;
 			device_type = "cpu";
 			enable-method = "psci";
+			performance-domains = <&cpufreq 0>;
 		};
 
-		cpu@100 {
+		cpu1: cpu@100 {
 			compatible = "arm,cortex-a55";
 			reg = <0x100>;
 			device_type = "cpu";
 			enable-method = "psci";
+			performance-domains = <&cpufreq 0>;
 		};
 
-		cpu@200 {
+		cpu2: cpu@200 {
 			compatible = "arm,cortex-a55";
 			reg = <0x200>;
 			device_type = "cpu";
 			enable-method = "psci";
+			performance-domains = <&cpufreq 0>;
 		};
 
-		cpu@300 {
+		cpu3: cpu@300 {
 			compatible = "arm,cortex-a55";
 			reg = <0x300>;
 			device_type = "cpu";
 			enable-method = "psci";
+			performance-domains = <&cpufreq 0>;
 		};
 	};
 
@@ -156,6 +160,12 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		cpufreq: performance-controller@11bc10 {
+			compatible = "mediatek,cpufreq-hw";
+			reg = <0 0x0011bc10 0 0x120>;
+			#performance-domain-cells = <1>;
+		};
 
 		chipid: syscon@8000000 {
 			compatible = "mediatek,mt6990-chipid", "syscon";
