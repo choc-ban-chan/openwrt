@@ -1,0 +1,18 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] mmc: mtk-sd: add MT6990 match data
+
+Use the MT8183 controller settings for MT6990. They include the clock
+stop delay of 3 used by the vendor driver.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -696,6 +696,7 @@
+ 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
+ 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
+ 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
++	{ .compatible = "mediatek,mt6990-mmc", .data = &mt8183_compat},
+ 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
+ 	{ .compatible = "mediatek,mt7622-mmc", .data = &mt7622_compat},
+ 	{ .compatible = "mediatek,mt7986-mmc", .data = &mt7986_compat},
