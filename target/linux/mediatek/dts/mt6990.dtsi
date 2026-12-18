@@ -30,6 +30,7 @@
 			device_type = "cpu";
 			enable-method = "psci";
 			performance-domains = <&cpufreq 0>;
+			#cooling-cells = <2>;
 		};
 
 		cpu1: cpu@100 {
@@ -38,6 +39,7 @@
 			device_type = "cpu";
 			enable-method = "psci";
 			performance-domains = <&cpufreq 0>;
+			#cooling-cells = <2>;
 		};
 
 		cpu2: cpu@200 {
@@ -46,6 +48,7 @@
 			device_type = "cpu";
 			enable-method = "psci";
 			performance-domains = <&cpufreq 0>;
+			#cooling-cells = <2>;
 		};
 
 		cpu3: cpu@300 {
@@ -54,6 +57,7 @@
 			device_type = "cpu";
 			enable-method = "psci";
 			performance-domains = <&cpufreq 0>;
+			#cooling-cells = <2>;
 		};
 	};
 
