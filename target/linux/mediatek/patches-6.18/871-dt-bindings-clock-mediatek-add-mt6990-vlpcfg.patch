@@ -1,0 +1,27 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] dt-bindings: clock: mediatek: add MT6990 VLPCFG clock IDs
+
+Define the gate IDs used by the PCIe clock consumers.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- /dev/null
++++ b/include/dt-bindings/clock/mediatek,mt6990-vlpcfg.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (c) 2022 MediaTek Inc.
++ * Author: Pei-hsuan Cheng <pei-hsuan.cheng@mediatek.com>
++ */
++#ifndef _DT_BINDINGS_CLK_MT6990_VLPCFG_H
++#define _DT_BINDINGS_CLK_MT6990_VLPCFG_H
++
++#define CLK_VLPCFG_PCIE_TL_32K		0
++#define CLK_VLPCFG_PCIE_TL_26M		1
++#define CLK_VLPCFG_PCIE_TL_96M		2
++#define CLK_VLPCFG_PCIE_TL_ULPOSC	3
++#define CLK_VLPCFG_PCIE_REF_CK_26M	4
++#define CLK_VLPCFG_PCIE_AXI250		5
++#define CLK_VLPCFG_PCIE_SRAM_26M		6
++
++#endif
