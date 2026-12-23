@@ -762,6 +762,18 @@
 			reg = <0 0x15000000 0 0x1000>;
 		};
 
+		wed0: wed@15010000 {
+			compatible = "mediatek,mt6990-wed", "syscon";
+			reg = <0 0x15010000 0 0x1000>;
+			interrupts = <GIC_SPI 416 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		wed1: wed@15011000 {
+			compatible = "mediatek,mt6990-wed", "syscon";
+			reg = <0 0x15011000 0 0x1000>;
+			interrupts = <GIC_SPI 417 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
 		eth: ethernet@15100000 {
 			compatible = "mediatek,mt6990-eth";
 			reg = <0 0x15100000 0 0x30000>;
@@ -773,6 +785,7 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			mediatek,ethsys = <&ethsys>;
+			mediatek,wed = <&wed0>, <&wed1>;
 			status = "disabled";
 		};
 	};
