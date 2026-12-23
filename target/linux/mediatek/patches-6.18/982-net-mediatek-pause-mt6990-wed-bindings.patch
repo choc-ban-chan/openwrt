@@ -1,0 +1,223 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] net: mediatek: pause MT6990 WED bindings across DMA stop
+
+Either TX engine can stop while the PPE still has flows for the
+pair. Block new bindings and invalidate hardware entries under the
+PPE lock before stopping DMA. Keep TC references until destroy.
+
+Check both ports before the NETSYS v3 priority test, since MT6990
+uses NETSYS v2. On timeout reset WDMA RX only. A normal restart
+does not repeat the initial WED setup.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_ppe.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
+@@ -644,6 +644,10 @@
+ 
++	if (base->wed_index >= 0 && ppe->eth->soc->mt6990_fe &&
++	    !mtk_ppe_wed_ready(ppe))
++		return false;
++
+ 	/* Only netsys v3 can store the answer */
+ 	if (base->wed_index < 0 || !mtk_is_netsys_v3_or_greater(ppe->eth))
+ 		return true;
+ 
+ 	mtk_foe_entry_get_flow(ppe->eth, foe, false, &info);
+@@ -742,6 +746,28 @@
+ 	hlist_del_init(&entry->l2_list);
+ 	hlist_del_init(&entry->list);
+ 	kfree(entry);
++}
++
++/* MT6990 shares PPE0 across both ports. Keep the software rules so
++ * a fresh packet can bind again after both completion paths return.
++ */
++void mtk_ppe_wed_port(struct mtk_ppe *ppe, int index, bool up)
++{
++	struct mtk_flow_entry *entry;
++	struct hlist_node *tmp;
++	int i;
++
++	spin_lock_bh(&ppe_lock);
++	if (up) {
++		ppe->wed_ports |= BIT(index);
++	} else if (ppe->wed_ports & BIT(index)) {
++		ppe->wed_ports &= ~BIT(index);
++		for (i = 0; i < MTK_PPE_ENTRIES / ppe->eth->soc->hash_offset; i++)
++			hlist_for_each_entry_safe(entry, tmp, &ppe->foe_flow[i], list)
++				if (entry->wed_index >= 0)
++					__mtk_foe_entry_clear(ppe, entry, true);
++	}
++	spin_unlock_bh(&ppe_lock);
+ }
+ 
+ static bool
+--- a/drivers/net/ethernet/mediatek/mtk_ppe.h
++++ b/drivers/net/ethernet/mediatek/mtk_ppe.h
+@@ -357,6 +357,7 @@
+ 
+ 	u16 foe_check_time[MTK_PPE_ENTRIES];
+ 	struct hlist_head *foe_flow;
++	u8 wed_ports;
+ 
+ 	struct rhashtable l2_flows;
+ 
+@@ -369,6 +370,12 @@
+ void mtk_ppe_update_mtu(struct mtk_ppe *ppe, int mtu);
+ void mtk_ppe_start(struct mtk_ppe *ppe);
+ int mtk_ppe_stop(struct mtk_ppe *ppe);
++void mtk_ppe_wed_port(struct mtk_ppe *ppe, int index, bool up);
++
++static inline bool mtk_ppe_wed_ready(struct mtk_ppe *ppe)
++{
++	return ppe && ppe->wed_ports == (BIT(0) | BIT(1));
++}
+ int mtk_ppe_prepare_reset(struct mtk_ppe *ppe);
+ struct mtk_foe_accounting *mtk_ppe_mib_entry_read(struct mtk_ppe *ppe, u16 index);
+ 
+--- a/drivers/net/ethernet/mediatek/mtk_wed.c
++++ b/drivers/net/ethernet/mediatek/mtk_wed.c
+@@ -51,6 +51,8 @@
+ 
+ static struct mtk_wed_hw *hw_list[3];
+ static DEFINE_MUTEX(hw_lock);
++/* FE reset waits for WLAN under hw_lock. Never take it from stop. */
++static DEFINE_MUTEX(wed_tx_lock);
+ 
+ /* Used by the flow priority query from the receive path, without hw_lock */
+ static struct mtk_wed_device __rcu *flow_prio_dev[ARRAY_SIZE(hw_list)];
+@@ -525,6 +527,10 @@
+ 	return NULL;
+ 
+ out:
++	if (hw->eth->soc->mt6990_fe &&
++	    (!hw->eth->ppe[0] || hw->num_flows))
++		return NULL;
++
+ 	hw->wed_dev = dev;
+ 	rcu_assign_pointer(flow_prio_dev[hw->index], dev);
+ 
+@@ -1105,9 +1111,38 @@
+ }
+ 
+ static void
++mtk_wed_tx_idle(struct mtk_wed_device *dev)
++{
++	u32 val;
++
++	wdma_clr(dev, MTK_WDMA_GLO_CFG, MTK_WDMA_GLO_CFG_RX_DMA_EN);
++	if (readx_poll_timeout(mtk_wdma_read_reset, dev, val,
++			       !(val & MTK_WDMA_GLO_CFG_RX_DMA_BUSY), 10, 10000) ||
++	    mtk_wed_poll_busy(dev, MTK_WED_WDMA_GLO_CFG,
++			      MTK_WED_WDMA_GLO_CFG_RX_DRV_BUSY) ||
++	    mtk_wed_poll_busy(dev, MTK_WED_WPDMA_GLO_CFG,
++			      MTK_WED_WPDMA_GLO_CFG_TX_DRV_BUSY |
++			      MTK_WED_WPDMA_GLO_CFG_RX_DRV_BUSY) ||
++	    mtk_wed_poll_busy(dev, MTK_WED_GLO_CFG,
++			      MTK_WED_GLO_CFG_TX_DMA_BUSY |
++			      MTK_WED_GLO_CFG_RX_DMA_BUSY)) {
++		dev_err(dev->dev, "WED TX idle timeout, resetting WDMA RX\n");
++		mtk_wdma_rx_reset(dev);
++	}
++}
++
++static void
+ mtk_wed_stop(struct mtk_wed_device *dev)
+ {
++	if (dev->tx_only) {
++		mutex_lock(&wed_tx_lock);
++		mtk_ppe_wed_port(dev->hw->eth->ppe[0], dev->hw->index, false);
++		dev->running = false;
++		mutex_unlock(&wed_tx_lock);
++	}
+ 	mtk_wed_dma_disable(dev);
++	if (dev->tx_only)
++		mtk_wed_tx_idle(dev);
+ 	mtk_wed_set_ext_int(dev, false);
+ 
+ 	wed_w32(dev, MTK_WED_WPDMA_INT_TRIGGER, 0);
+@@ -2522,7 +2557,14 @@
+ 	mtk_wed_amsdu_init(dev);
+ 
+ 	mtk_wed_dma_enable(dev);
+-	dev->running = true;
++	if (dev->tx_only) {
++		mutex_lock(&wed_tx_lock);
++		dev->running = true;
++		mtk_ppe_wed_port(dev->hw->eth->ppe[0], dev->hw->index, true);
++		mutex_unlock(&wed_tx_lock);
++	} else {
++		dev->running = true;
++	}
+ }
+ 
+ /* Both functions and both engines must see the same low 4 GiB. */
+@@ -2817,12 +2859,20 @@
+ 		goto out;
+ 	}
+ 
++	if (hw->wed_dev->tx_only) {
++		mutex_lock(&wed_tx_lock);
++		if (!mtk_ppe_wed_ready(hw->eth->ppe[0])) {
++			ret = -EAGAIN;
++			goto unlock;
++		}
++	}
++
+ 	if (!hw->wed_dev->wlan.offload_enable)
+-		goto out;
++		goto unlock;
+ 
+ 	if (hw->num_flows) {
+ 		hw->num_flows++;
+-		goto out;
++		goto unlock;
+ 	}
+ 
+ 	ret = hw->wed_dev->wlan.offload_enable(hw->wed_dev);
+@@ -2830,6 +2880,9 @@
+ 		hw->num_flows++;
+ 	mtk_wed_set_ext_int(hw->wed_dev, true);
+ 
++unlock:
++	if (hw->wed_dev->tx_only)
++		mutex_unlock(&wed_tx_lock);
+ out:
+ 	mutex_unlock(&hw_lock);
+ 
+@@ -2842,18 +2895,29 @@
+ 
+ 	mutex_lock(&hw_lock);
+ 
+-	if (!hw || !hw->wed_dev)
++	if (!hw)
+ 		goto out;
++	if (!hw->wed_dev) {
++		if (hw->eth->soc->mt6990_fe && hw->num_flows)
++			hw->num_flows--;
++		goto out;
++	}
++	if (hw->wed_dev->tx_only)
++		mutex_lock(&wed_tx_lock);
+ 
+ 	if (!hw->wed_dev->wlan.offload_disable)
+-		goto out;
++		goto unlock;
+ 
+ 	if (--hw->num_flows)
+-		goto out;
++		goto unlock;
+ 
+ 	hw->wed_dev->wlan.offload_disable(hw->wed_dev);
+-	mtk_wed_set_ext_int(hw->wed_dev, true);
+-
++	if (!hw->wed_dev->tx_only || hw->wed_dev->running)
++		mtk_wed_set_ext_int(hw->wed_dev, true);
++
++unlock:
++	if (hw->wed_dev->tx_only)
++		mutex_unlock(&wed_tx_lock);
+ out:
+ 	mutex_unlock(&hw_lock);
+ }
