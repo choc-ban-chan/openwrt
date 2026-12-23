@@ -1,0 +1,19 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: check WED RX support before enabling HWRRO
+
+A successful WED attach can provide TX offload alone. In that case
+keep the host RX queues and the original RX token allocation.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -635,7 +635,7 @@
+ 	if (mtk_wed_device_attach(wed))
+ 		return 0;
+ 
+-	if (!hif2) {
++	if (!hif2 && mtk_wed_get_rx_capa(wed)) {
+ 		dev->mt76.hwrro_mode = is_mt7996(&dev->mt76) ? MT76_HWRRO_V3
+ 							     : MT76_HWRRO_V3_1;
+ 		dev->mt76.rx_token_size = MT7996_TOKEN_SIZE +

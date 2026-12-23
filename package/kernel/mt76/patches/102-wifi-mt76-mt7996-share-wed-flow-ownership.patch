@@ -1,0 +1,26 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: share flow ownership for paired WED TX
+
+Both interfaces draw tokens from the same allocator. With separate
+flow counts the last flow on one band can release the reservation
+while the other band is still using it. Account both bands on the
+primary WED instance.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -4478,6 +4478,13 @@
+ static struct mtk_wed_device *
+ mt7996_sta_wed(struct mt7996_dev *dev, struct mt7996_sta_link *msta_link)
+ {
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	/* Keep both bands in one hardware token pool and flow lifetime. */
++	if (is_mt7996(&dev->mt76) && dev->mt76.mmio.wed.tx_only &&
++	    dev->mt76.mmio.wed_hif2.tx_only && !mt7996_has_hwrro(dev))
++		return &dev->mt76.mmio.wed;
++#endif
++
+ 	if (dev->hif2 &&
+ 	    ((is_mt7996(&dev->mt76) && msta_link->wcid.phy_idx == MT_BAND2) ||
+ 	     (is_mt7992(&dev->mt76) && msta_link->wcid.phy_idx == MT_BAND1)))

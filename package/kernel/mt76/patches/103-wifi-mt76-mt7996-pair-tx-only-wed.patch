@@ -1,0 +1,265 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: attach both TX engines before shared interrupts
+
+Use the existing HIF reference and probe failure cleanup. Link the
+supplier while its managed data is valid. Keep both interrupt gates
+closed until both queues and host routes are ready.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/mt7996/pci.c
++++ b/mt7996/pci.c
+@@ -10,6 +10,9 @@
+ #include "mt7996.h"
+ #include "mac.h"
+ #include "../trace.h"
++
++static bool wed_enable;
++module_param(wed_enable, bool, 0644);
+ 
+ static LIST_HEAD(hif_list);
+ static DEFINE_SPINLOCK(hif_lock);
+@@ -99,6 +102,22 @@
+ 	return 0;
+ }
+ 
++/* A device reference alone cannot keep managed driver data alive. */
++static bool mt7996_link_hif2(struct mt7996_dev *dev)
++{
++	struct device *peer = dev->hif2_dev;
++	bool linked;
++
++	if (!peer || !device_trylock(peer))
++		return false;
++
++	linked = device_is_bound(peer) && dev_get_drvdata(peer) == dev->hif2 &&
++		 device_link_add(dev->mt76.dev, peer, DL_FLAG_AUTOREMOVE_CONSUMER);
++	device_unlock(peer);
++
++	return linked;
++}
++
+ static int mt7996_pci_probe(struct pci_dev *pdev,
+ 			    const struct pci_device_id *id)
+ {
+@@ -107,6 +126,7 @@
+ 	struct mt7996_dev *dev;
+ 	int irq, hif2_irq, ret;
+ 	struct mt76_dev *mdev;
++	bool wed = READ_ONCE(wed_enable), pair = false;
+ 
+ 	ret = pcim_enable_device(pdev);
+ 	if (ret)
+@@ -146,9 +166,30 @@
+ 	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
+ 		      pci_domain_nr(pdev->bus) ? 3 : 2);
+ 
+-	ret = mt7996_mmio_wed_init(dev, pdev, false, &irq);
+-	if (ret < 0)
+-		goto free_wed_or_irq_vector;
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	pair = wed && mtk_wed_pcie_pair(pdev);
++#endif
++	if (pair) {
++		if (!is_mt7996(mdev) || !mt7996_link_hif2(dev) ||
++		    mt76_npu_device_active(mdev)) {
++			ret = -ENODEV;
++			goto free_device;
++		}
++		ret = dma_set_mask(mdev->dev, DMA_BIT_MASK(32));
++		if (ret)
++			goto free_device;
++
++		mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0);
++		mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0);
++		mt76_wr(dev, MT_INT_MASK_CSR, 0);
++		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
++	}
++
++	ret = wed ? mt7996_mmio_wed_init(dev, pdev, false, &irq) : 0;
++	if (ret < 0 || (pair && !ret)) {
++		ret = ret ?: -EIO;
++		goto free_device;
++	}
+ 
+ 	if (!ret) {
+ 		ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_ALL_TYPES);
+@@ -158,6 +199,16 @@
+ 		irq = pdev->irq;
+ 	}
+ 
++	/* Either shared handler may access both WED instances. */
++	if (pair) {
++		hif2_dev = to_pci_dev(dev->hif2_dev);
++		ret = mt7996_mmio_wed_init(dev, hif2_dev, true, &hif2_irq);
++		if (ret <= 0) {
++			ret = ret ?: -EIO;
++			goto free_wed_or_irq_vector;
++		}
++	}
++
+ 	ret = devm_request_irq(mdev->dev, irq, mt7996_irq_handler,
+ 			       IRQF_SHARED, KBUILD_MODNAME, dev);
+ 	if (ret)
+@@ -165,14 +216,15 @@
+ 
+ 	mt76_wr(dev, MT_INT_MASK_CSR, 0);
+ 	/* master switch of PCIe interrupt enable */
+-	mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0xff);
+-
+-	if (hif2) {
++	if (!pair)
++		mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0xff);
++
++	if (hif2 && !pair) {
+ 		hif2_dev = container_of(hif2->dev, struct pci_dev, dev);
+ 
+-		ret = mt7996_mmio_wed_init(dev, hif2_dev, true, &hif2_irq);
++		ret = wed ? mt7996_mmio_wed_init(dev, hif2_dev, true, &hif2_irq) : 0;
+ 		if (ret < 0)
+-			goto free_hif2_wed_irq_vector;
++			goto free_hif2;
+ 
+ 		if (!ret) {
+ 			ret = pci_alloc_irq_vectors(hif2_dev, 1, 1,
+@@ -183,7 +235,9 @@
+ 			dev->hif2->irq = hif2_dev->irq;
+ 			hif2_irq = dev->hif2->irq;
+ 		}
+-
++	}
++
++	if (hif2) {
+ 		ret = devm_request_irq(mdev->dev, hif2_irq, mt7996_irq_handler,
+ 				       IRQF_SHARED, KBUILD_MODNAME "-hif",
+ 				       dev);
+@@ -192,7 +246,8 @@
+ 
+ 		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
+ 		/* master switch of PCIe tnterrupt enable */
+-		mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0xff);
++		if (!pair)
++			mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0xff);
+ 	}
+ 
+ 	ret = mt7996_register_device(dev);
+@@ -202,9 +257,27 @@
+ 	return 0;
+ 
+ free_hif2_irq:
++	/* Late registration failures already ran the full DMA teardown. */
++	if (pair && !mtk_wed_device_active(&mdev->mmio.wed))
++		goto free_device;
+ 	if (dev->hif2)
+ 		devm_free_irq(mdev->dev, hif2_irq, dev);
+ free_hif2_wed_irq_vector:
++	if (pair) {
++		int i;
++
++		devm_free_irq(mdev->dev, irq, dev);
++		/* TXFREE queues can hold pages before NAPI registration. */
++		mt76_for_each_q_rx(mdev, i) {
++			struct mt76_queue *q = &mdev->q_rx[i];
++
++			if (!q->page_pool)
++				continue;
++			mt76_queue_rx_cleanup(dev, q);
++			page_pool_destroy(q->page_pool);
++		}
++		goto free_wed_or_irq_vector;
++	}
+ 	if (dev->hif2) {
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
+ 			mtk_wed_device_detach(&dev->mt76.mmio.wed_hif2);
+@@ -214,6 +287,8 @@
+ free_hif2:
+ 	devm_free_irq(mdev->dev, irq, dev);
+ free_wed_or_irq_vector:
++	if (pair && mtk_wed_device_active(&mdev->mmio.wed_hif2))
++		mtk_wed_device_detach(&mdev->mmio.wed_hif2);
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+ 		mtk_wed_device_detach(&dev->mt76.mmio.wed);
+ 	else
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -968,7 +968,18 @@
+ 			  mt7996_poll_tx);
+ 	napi_enable(&dev->mt76.tx_napi);
+ 
+-	ret = mt7996_npu_rx_queues_init(dev);
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	if (wed->tx_only) {
++		ret = mtk_pcie_wed_arm(&wed->msi);
++		if (!ret)
++			ret = mtk_pcie_wed_arm(&wed_hif2->msi);
++		if (!ret) {
++			mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0xff);
++			mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0xff);
++		}
++	} else
++#endif
++		ret = mt7996_npu_rx_queues_init(dev);
+ 	if (ret) {
+ 		mt7996_dma_rx_napi_disable(dev);
+ 		mt7996_dma_cleanup(dev);
+@@ -1106,6 +1117,15 @@
+ 
+ void mt7996_dma_cleanup(struct mt7996_dev *dev)
+ {
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	if (dev->mt76.mmio.wed.tx_only) {
++		mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0);
++		mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0);
++		devm_free_irq(dev->mt76.dev, dev->mt76.mmio.wed_hif2.irq, dev);
++		devm_free_irq(dev->mt76.dev, dev->mt76.mmio.wed.irq, dev);
++		tasklet_kill(&dev->mt76.irq_tasklet);
++	}
++#endif
+ 	mt7996_dma_disable(dev, true);
+ 
+ 	mt76_dma_cleanup(&dev->mt76);
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -13,9 +13,6 @@
+ #include "mcu.h"
+ #include "../trace.h"
+ #include "../dma.h"
+-
+-static bool wed_enable;
+-module_param(wed_enable, bool, 0644);
+ 
+ #define INVALID_REG_ADDR	0xffffffff
+ 
+@@ -500,9 +497,6 @@
+ 	struct pci_dev *pci_dev = pdev_ptr;
+ 	u32 hif1_ofs;
+ 
+-	if (!wed_enable)
+-		return 0;
+-
+ 	hif1_ofs = dev->hif2 ? MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0) : 0;
+ 
+ 	if (hif2)
+@@ -635,6 +629,11 @@
+ 	if (mtk_wed_device_attach(wed))
+ 		return 0;
+ 
++	if (wed->tx_only != mtk_wed_pcie_pair(pci_dev)) {
++		mtk_wed_device_detach(wed);
++		return -EINVAL;
++	}
++
+ 	if (!hif2 && mtk_wed_get_rx_capa(wed)) {
+ 		dev->mt76.hwrro_mode = is_mt7996(&dev->mt76) ? MT76_HWRRO_V3
+ 							     : MT76_HWRRO_V3_1;
+@@ -643,7 +642,9 @@
+ 	}
+ 
+ 	*irq = wed->irq;
+-	dev->mt76.dma_dev = wed->dev;
++	/* Keep paired queue allocations on the PCI consumer. */
++	if (!wed->tx_only)
++		dev->mt76.dma_dev = wed->dev;
+ 
+ 	return 1;
+ #else

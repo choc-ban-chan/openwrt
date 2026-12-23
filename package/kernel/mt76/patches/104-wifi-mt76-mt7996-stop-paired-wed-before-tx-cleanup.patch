@@ -1,0 +1,197 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: stop paired WED before TX cleanup
+
+Both interfaces share the token allocator. Stop both DMA paths
+before releasing tokens and reusing descriptors. Keep the existing
+WED stop calls in level 1 and full recovery.
+
+RX and TX completion can both schedule the interrupt tasklet.
+Block rearming under the IRQ lock before draining the tasklet and
+its last scheduled TX poll on removal.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -686,6 +686,7 @@
+ 	struct mac_address radio_addrs[MT7996_MAX_RADIOS];
+ 
+ 	struct mt7996_hif *hif2;
++	bool irq_shutdown; /* protected by mmio.irq_lock */
+ 	struct device *hif2_dev;
+ 	struct mt7996_reg_desc reg;
+ 	u8 q_id[MT7996_MAX_QUEUE];
+@@ -1052,6 +1053,17 @@
+ void mt7996_dma_prefetch(struct mt7996_dev *dev);
+ void mt7996_dma_rx_napi_disable(struct mt7996_dev *dev);
+ void mt7996_dma_cleanup(struct mt7996_dev *dev);
++
++static inline bool mt7996_wed_pair(struct mt7996_dev *dev)
++{
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	return dev->mt76.mmio.wed.tx_only;
++#else
++	return false;
++#endif
++}
++
++void mt7996_wed_stop(struct mt7996_dev *dev);
+ void mt7996_dma_start(struct mt7996_dev *dev, bool reset, bool wed_reset);
+ int mt7996_init_tx_queues(struct mt7996_phy *phy, int idx,
+ 			  int n_desc, int ring_base, struct mtk_wed_device *wed);
+@@ -1272,10 +1284,12 @@
+ 
+ static inline void mt7996_irq_enable(struct mt7996_dev *dev, u32 mask)
+ {
+-	if (dev->hif2)
++	if (dev->hif2) {
+ 		mt7996_dual_hif_set_irq_mask(dev, false, 0, mask);
+-	else
+-		mt76_set_irq_mask(&dev->mt76, 0, 0, mask);
++		return;
++	}
++
++	mt76_set_irq_mask(&dev->mt76, 0, 0, mask);
+ 
+ 	tasklet_schedule(&dev->mt76.irq_tasklet);
+ }
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -1010,6 +1010,18 @@
+ 		dev_warn(dev->mt76.dev, "WED interrupt agent still busy\n");
+ }
+ 
++/* Both recovery paths have already stopped the two WED engines. */
++static void mt7996_wed_drain(struct mt7996_dev *dev)
++{
++	mt7996_dma_disable(dev, false);
++	if (!mt76_poll(dev, MT_WFDMA_EXT_CSR_HIF_MISC,
++		       MT_WFDMA_EXT_CSR_HIF_MISC_BUSY, 0, 1000)) {
++		dev_err(dev->mt76.dev, "WFDMA busy during WED shutdown\n");
++		mt7996_dma_disable(dev, true);
++	}
++	mt7996_tx_token_put(dev);
++}
++
+ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
+ {
+ 	struct mt76_phy *phy2 = dev->mt76.phys[MT_BAND1];
+@@ -1028,6 +1040,11 @@
+ 
+ 	usleep_range(1000, 2000);
+ 
++	if (mt7996_wed_pair(dev)) {
++		mt7996_wed_drain(dev);
++		idr_init(&dev->mt76.token);
++	}
++
+ 	for (i = 0; i < __MT_TXQ_MAX; i++) {
+ 		mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[i], true);
+ 		if (phy2)
+@@ -1119,11 +1136,21 @@
+ {
+ #ifdef CONFIG_NET_MEDIATEK_SOC_WED
+ 	if (dev->mt76.mmio.wed.tx_only) {
++		unsigned long flags;
++
+ 		mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0);
+ 		mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0);
+ 		devm_free_irq(dev->mt76.dev, dev->mt76.mmio.wed_hif2.irq, dev);
+ 		devm_free_irq(dev->mt76.dev, dev->mt76.mmio.wed.irq, dev);
++		spin_lock_irqsave(&dev->mt76.mmio.irq_lock, flags);
++		dev->irq_shutdown = true;
++		spin_unlock_irqrestore(&dev->mt76.mmio.irq_lock, flags);
++
+ 		tasklet_kill(&dev->mt76.irq_tasklet);
++		mt76_worker_teardown(&dev->mt76.tx_worker);
++		napi_synchronize(&dev->mt76.tx_napi);
++		mt7996_wed_stop(dev);
++		mt7996_wed_drain(dev);
+ 	}
+ #endif
+ 	mt7996_dma_disable(dev, true);
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2488,6 +2488,8 @@
+ 		mt7996_txwi_free(dev, txwi, NULL, NULL, NULL);
+ 		dev->mt76.token_count--;
+ 	}
++	if (mt7996_wed_pair(dev))
++		dev->mt76.wed_token_count = 0;
+ 	spin_unlock_bh(&dev->mt76.token_lock);
+ 	idr_destroy(&dev->mt76.token);
+ 
+@@ -2498,8 +2500,7 @@
+ 	}
+ }
+ 
+-static void
+-mt7996_wed_stop(struct mt7996_dev *dev)
++void mt7996_wed_stop(struct mt7996_dev *dev)
+ {
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
+ 		mtk_wed_device_stop(&dev->mt76.mmio.wed_hif2);
+@@ -2550,8 +2551,10 @@
+ 	napi_disable(&dev->mt76.tx_napi);
+ 
+ 	/* token reinit */
+-	mt7996_tx_token_put(dev);
+-	idr_init(&dev->mt76.token);
++	if (!mt7996_wed_pair(dev)) {
++		mt7996_tx_token_put(dev);
++		idr_init(&dev->mt76.token);
++	}
+ 
+ 	mt7996_dma_reset(dev, true);
+ 
+@@ -3060,9 +3063,10 @@
+ 		goto abort;
+ 
+ 	mt7996_dma_reset(dev, false);
+-
+-	mt7996_tx_token_put(dev);
+-	idr_init(&dev->mt76.token);
++	if (!mt7996_wed_pair(dev)) {
++		mt7996_tx_token_put(dev);
++		idr_init(&dev->mt76.token);
++	}
+ 
+ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+ 	if (!mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE))
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1359,7 +1359,8 @@
+ 	hrtimer_cancel(&dev->cntdwn_timer);
+ 	cancel_work_sync(&dev->cntdwn_work);
+ 	cancel_work_sync(&dev->rdd_resume_work);
+-	mt7996_tx_token_put(dev);
++	if (!mt7996_wed_pair(dev))
++		mt7996_tx_token_put(dev);
+ 	mt7996_dma_cleanup(dev);
+ 	if (mt7996_has_hwrro(dev) &&
+ 	    !mtk_wed_device_active(&dev->mt76.mmio.wed))
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -712,6 +712,9 @@
+ 
+ 	spin_lock_irqsave(&mdev->mmio.irq_lock, flags);
+ 
++	if (dev->irq_shutdown)
++		goto out;
++
+ 	mdev->mmio.irqmask &= ~clear;
+ 	mdev->mmio.irqmask |= set;
+ 
+@@ -727,8 +730,11 @@
+ 			mt76_wr(dev, MT_INT_MASK_CSR, mdev->mmio.irqmask);
+ 			mt76_wr(dev, MT_INT1_MASK_CSR, mdev->mmio.irqmask);
+ 		}
++	} else {
++		/* Serialize the poll tail with final tasklet teardown. */
++		tasklet_schedule(&mdev->irq_tasklet);
+ 	}
+-
++out:
+ 	spin_unlock_irqrestore(&mdev->mmio.irq_lock, flags);
+ }
+ 

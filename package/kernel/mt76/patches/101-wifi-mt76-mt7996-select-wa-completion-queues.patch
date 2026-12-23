@@ -1,0 +1,37 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: select WA queues for TX completion
+
+The firmware uses the WA queues without HWRRO. Select the address and
+interrupt from the same table used to allocate each completion queue.
+The WED provider refreshes the address at TXFREE ring setup.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -672,6 +672,25 @@
+ 
+ 	mt7996_dma_config(dev);
+ 
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	if (is_mt7996(&dev->mt76) && !mt7996_has_hwrro(dev) &&
++	    mtk_wed_device_active(wed)) {
++		struct mtk_wed_device *weds[] = { wed, wed_hif2 };
++		unsigned int i;
++
++		for (i = 0; i < ARRAY_SIZE(weds); i++) {
++			enum mt76_rxq_id q = i ? MT_RXQ_BAND2_WA : MT_RXQ_MAIN_WA;
++
++			if (!mtk_wed_device_active(weds[i]))
++				continue;
++
++			weds[i]->wlan.wpdma_txfree = weds[i]->wlan.phy_base +
++				MT_RXQ_RING_BASE(q) + MT_RXQ_ID(q) * MT_RING_SIZE;
++			weds[i]->wlan.txfree_tbit = ffs(MT_INT_RX(q)) - 1;
++		}
++	}
++#endif
++
+ 	mt76_dma_attach(&dev->mt76);
+ 
+ 	if (dev->hif2)
