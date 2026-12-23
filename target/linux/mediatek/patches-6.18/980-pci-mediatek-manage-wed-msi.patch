@@ -1,0 +1,361 @@
+From: Masami Nakamoto <sotetsuchan@gmail.com>
+Subject: [PATCH] PCI: mediatek: route MT6990 MSI vectors to WED
+
+WED needs the status and enable registers for the vector allocated
+by the host. Keep the vector reserved until both interrupt routes
+are disabled and the pending status is clear. Otherwise a late
+interrupt can reach a new owner.
+
+Signed-off-by: Masami Nakamoto <sotetsuchan@gmail.com>
+---
+--- /dev/null
++++ b/include/linux/soc/mediatek/mtk_pcie.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __MTK_PCIE_H
++#define __MTK_PCIE_H
++
++#include <linux/errno.h>
++#include <linux/kconfig.h>
++#include <linux/types.h>
++
++struct pci_dev;
++
++struct mtk_wed_msi {
++	struct pci_dev *pdev;
++	u32 status;
++	u32 group;
++	u32 mask;
++};
++
++#if IS_REACHABLE(CONFIG_PCIE_MEDIATEK_GEN3)
++int mtk_pcie_wed_get(struct pci_dev *pdev, struct mtk_wed_msi *msi);
++int mtk_pcie_wed_arm(struct mtk_wed_msi *msi);
++int mtk_pcie_wed_put(struct mtk_wed_msi *msi);
++#else
++static inline int mtk_pcie_wed_get(struct pci_dev *pdev, struct mtk_wed_msi *msi)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline int mtk_pcie_wed_arm(struct mtk_wed_msi *msi)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline int mtk_pcie_wed_put(struct mtk_wed_msi *msi)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++#endif
+--- a/drivers/pci/controller/pcie-mediatek-gen3.c
++++ b/drivers/pci/controller/pcie-mediatek-gen3.c
+@@ -29,6 +29,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
++#include <linux/soc/mediatek/mtk_pcie.h>
+ 
+ #include "../pci.h"
+ 
+@@ -98,6 +99,7 @@
+ #define PCIE_MSI_SET_BASE_REG		0xc00
+ #define PCIE_MSI_SET_OFFSET		0x10
+ #define PCIE_MSI_SET_STATUS_OFFSET	0x04
++#define PCIE_MSI_SET_WED_OFFSET		0x0c
+ #define PCIE_MSI_SET_ENABLE_OFFSET	0x08
+ 
+ #define PCIE_MSI_SET_ADDR_HI_BASE	0xc80
+@@ -154,6 +156,7 @@
+ #define PCIE_CONF_LINK2_LCR2_LINK_SPEED	GENMASK(3, 0)
+ 
+ enum mtk_gen3_pcie_flags {
++	WED_MSI		= BIT(1),
+ 	SKIP_PCIE_RSTB	= BIT(0), /* Skip PERST# assertion during device
+ 				   * probing or suspend/resume phase to
+ 				   * avoid hw bugs/issues.
+@@ -207,6 +210,8 @@
+  * @wifi_reset_delay_ms: delay time for WIFI chip reset
+  * @irq: PCIe controller interrupt number
+  * @saved_irq_state: IRQ enable state saved at suspend time
++ * @wed_owner: live WED consumer under irq_lock
++ * @wed_mask: routed or quarantined bits of set zero
+  * @irq_lock: lock protecting IRQ register access
+  * @intx_domain: legacy INTx IRQ domain
+  * @msi_bottom_domain: MSI IRQ bottom domain
+@@ -232,6 +237,8 @@
+ 
+ 	int irq;
+ 	u32 saved_irq_state;
++	struct mtk_wed_msi *wed_owner;
++	u32 wed_mask;
+ 	raw_spinlock_t irq_lock;
+ 	struct irq_domain *intx_domain;
+ 	struct irq_domain *msi_bottom_domain;
+@@ -671,7 +678,8 @@
+ 
+ 	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
+ 	val = readl_relaxed(msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+-	val |= BIT(hwirq);
++	if (msi_set != pcie->msi_sets || !(pcie->wed_mask & BIT(hwirq)))
++		val |= BIT(hwirq);
+ 	writel_relaxed(val, msi_set->base + PCIE_MSI_SET_ENABLE_OFFSET);
+ 	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
+ }
+@@ -684,6 +692,192 @@
+ 	.name			= "MSI",
+ };
+ 
++/* One fixed WLAN function per port. The caller gates both interrupt sources
++ * and serializes attach and detach with device removal.
++ */
++static bool mtk_wed_slot_busy(void __iomem *base, u32 mask)
++{
++	return (readl(base + PCIE_MSI_SET_ENABLE_OFFSET) |
++		readl(base + PCIE_MSI_SET_WED_OFFSET) |
++		readl(base + PCIE_MSI_SET_STATUS_OFFSET)) & mask;
++}
++
++/* Keep the bitmap reservation on any uncertain readback, even if pcim
++ * subsequently disposes of the Linux IRQ.
++ */
++static int mtk_wed_clear(struct mtk_gen3_pcie *pcie)
++{
++	void __iomem *base = pcie->msi_sets[0].base;
++	u32 mask = pcie->wed_mask;
++	u32 group;
++
++	lockdep_assert_held(&pcie->irq_lock);
++	pcie->wed_owner = NULL;
++	group = readl(base + PCIE_MSI_SET_WED_OFFSET);
++	if (group == U32_MAX)
++		return -EIO;
++
++	writel(group & ~mask, base + PCIE_MSI_SET_WED_OFFSET);
++	if ((readl(base + PCIE_MSI_SET_WED_OFFSET) |
++	     readl(base + PCIE_MSI_SET_ENABLE_OFFSET)) & mask)
++		return -EIO;
++
++	writel(mask, base + PCIE_MSI_SET_STATUS_OFFSET);
++	if (mtk_wed_slot_busy(base, mask))
++		return -EIO;
++
++	pcie->wed_mask = 0;
++	return 0;
++}
++
++static int mtk_wed_route(struct mtk_gen3_pcie *pcie, struct mtk_wed_msi *msi,
++			 u32 mask)
++{
++	void __iomem *base = pcie->msi_sets[0].base;
++	u32 group;
++
++	lockdep_assert_held(&pcie->irq_lock);
++	if (pcie->wed_mask)
++		return -EBUSY;
++
++	pcie->wed_mask = mask;
++	group = readl(base + PCIE_MSI_SET_WED_OFFSET);
++	if ((group & mask) || mtk_wed_slot_busy(base, mask))
++		return -EIO;
++
++	writel(group | mask, base + PCIE_MSI_SET_WED_OFFSET);
++	group = readl(base + PCIE_MSI_SET_WED_OFFSET);
++	if (group == U32_MAX || !(group & mask) ||
++	    (readl(base + PCIE_MSI_SET_ENABLE_OFFSET) & mask)) {
++		mtk_wed_clear(pcie);
++		return -EIO;
++	}
++
++	pcie->wed_owner = msi;
++	msi->mask = mask;
++	return 0;
++}
++
++int mtk_pcie_wed_get(struct pci_dev *pdev, struct mtk_wed_msi *msi)
++{
++	struct pci_host_bridge *host = pci_find_host_bridge(pdev->bus);
++	int port = pci_domain_nr(pdev->bus);
++	struct mtk_gen3_pcie *pcie;
++	struct irq_data *irq, *parent;
++	struct mtk_msi_set *set;
++	struct msi_desc *desc;
++	struct msi_msg msg;
++	unsigned long flags;
++	int ret, virq;
++
++	if (!host || host->ops != &mtk_pcie_ops || (unsigned int)port > 1 ||
++	    pdev->vendor != PCI_VENDOR_ID_MEDIATEK ||
++	    pdev->device != (port ? 0x7991 : 0x7990))
++		return -ENODEV;
++
++	pcie = pci_host_bridge_priv(host);
++	if (!(pcie->soc->flags & WED_MSI))
++		return -EOPNOTSUPP;
++	if (pci_dev_msi_enabled(pdev) || READ_ONCE(pcie->wed_mask))
++		return -EBUSY;
++
++	ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSI);
++	if (ret < 0)
++		return ret;
++
++	ret = -EINVAL;
++	virq = pci_irq_vector(pdev, 0);
++	irq = virq > 0 ? irq_get_irq_data(virq) : NULL;
++	if (!irq)
++		goto free;
++
++	desc = irq_data_get_msi_desc(irq);
++	parent = irq->parent_data;
++	set = &pcie->msi_sets[0];
++	if (!desc || desc->dev != &pdev->dev || !parent ||
++	    parent->chip != &mtk_msi_bottom_irq_chip ||
++	    parent->domain != pcie->msi_bottom_domain ||
++	    irq_data_get_irq_chip_data(parent) != set || parent->hwirq >= 8 ||
++	    set->msg_addr > U32_MAX - PCIE_MSI_SET_WED_OFFSET)
++		goto free;
++
++	get_cached_msi_msg(virq, &msg);
++	if (msg.address_hi || msg.address_lo != set->msg_addr || msg.data != parent->hwirq)
++		goto free;
++
++	pci_msi_mask_irq(irq);
++	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
++	ret = mtk_wed_route(pcie, msi, BIT(msg.data));
++	if (!ret) {
++		msi->pdev = pdev;
++		msi->status = msg.address_lo + PCIE_MSI_SET_STATUS_OFFSET;
++		msi->group = msg.address_lo + PCIE_MSI_SET_WED_OFFSET;
++	}
++	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++	if (!ret || READ_ONCE(pcie->wed_mask) & BIT(msg.data))
++		return ret;
++free:
++	pci_free_irq_vectors(pdev);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mtk_pcie_wed_get);
++
++static int mtk_wed_update(struct mtk_wed_msi *msi, bool arm)
++{
++	struct pci_dev *pdev = msi->pdev;
++	struct mtk_gen3_pcie *pcie;
++	struct irq_data *irq;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!pdev)
++		return -EINVAL;
++
++	pcie = pdev->bus->sysdata;
++	raw_spin_lock_irqsave(&pcie->irq_lock, flags);
++	if (pcie->wed_owner != msi) {
++		ret = -ESTALE;
++		goto out;
++	}
++
++	irq = irq_get_irq_data(pdev->irq);
++	if (!irq) {
++		pcie->wed_owner = NULL;
++		ret = -EIO;
++	} else if (arm) {
++		void __iomem *base = pcie->msi_sets[0].base;
++		u32 group = readl(base + PCIE_MSI_SET_WED_OFFSET);
++
++		if (group == U32_MAX || !(group & msi->mask) ||
++		    (readl(base + PCIE_MSI_SET_ENABLE_OFFSET) & msi->mask))
++			ret = -EIO;
++		else
++			pci_msi_unmask_irq(irq);
++	} else {
++		pci_msi_mask_irq(irq);
++		ret = mtk_wed_clear(pcie);
++	}
++out:
++	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++	if (!arm && !ret) {
++		msi->pdev = NULL;
++		pci_free_irq_vectors(pdev);
++	}
++	return ret;
++}
++
++int mtk_pcie_wed_arm(struct mtk_wed_msi *msi)
++{
++	return mtk_wed_update(msi, true);
++}
++EXPORT_SYMBOL_GPL(mtk_pcie_wed_arm);
++
++int mtk_pcie_wed_put(struct mtk_wed_msi *msi)
++{
++	return mtk_wed_update(msi, false);
++}
++EXPORT_SYMBOL_GPL(mtk_pcie_wed_put);
++
+ static int mtk_msi_bottom_domain_alloc(struct irq_domain *domain,
+ 				       unsigned int virq, unsigned int nr_irqs,
+ 				       void *arg)
+@@ -721,9 +915,21 @@
+ 
+ 	mutex_lock(&pcie->lock);
+ 
++	if (pcie->soc->flags & WED_MSI && data->hwirq < PCIE_MSI_IRQS_PER_SET) {
++		unsigned long flags;
++
++		raw_spin_lock_irqsave(&pcie->irq_lock, flags);
++		if (pcie->wed_mask & BIT(data->hwirq)) {
++			pcie->wed_owner = NULL;
++			raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++			goto unlock;
++		}
++		raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
++	}
++
+ 	bitmap_release_region(pcie->msi_irq_in_use, data->hwirq,
+ 			      order_base_2(nr_irqs));
+-
++unlock:
+ 	mutex_unlock(&pcie->lock);
+ 
+ 	irq_domain_free_irqs_common(domain, virq, nr_irqs);
+@@ -1245,6 +1451,15 @@
+ 	if (err)
+ 		goto err_setup;
+ 
++	/* Do not recycle inherited WED routes on host reprobe. */
++	if (pcie->soc->flags & WED_MSI) {
++		void __iomem *base = pcie->msi_sets[0].base;
++
++		pcie->wed_mask = readl(base + PCIE_MSI_SET_WED_OFFSET) |
++				 (readl(base + PCIE_MSI_SET_STATUS_OFFSET) & GENMASK(7, 0));
++		pcie->msi_irq_in_use[0] |= pcie->wed_mask;
++	}
++
+ 	err = mtk_pcie_setup_irq(pcie);
+ 	if (err)
+ 		goto err_setup;
+@@ -1362,6 +1577,9 @@
+ 	int err;
+ 	u32 val;
+ 
++	if (READ_ONCE(pcie->wed_mask))
++		return -EBUSY;
++
+ 	/* Trigger link to L2 state */
+ 	err = mtk_pcie_turn_off_link(pcie);
+ 	if (err) {
+@@ -1410,11 +1628,13 @@
+ };
+ 
+ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt6990 = {
++	.flags = WED_MSI,
+ 	.power_up = mtk_pcie_power_up,
+ 	.pre_init = mtk_pcie_mt6990_pre_init,
+ };
+ 
+ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt6990_pcie0 = {
++	.flags = WED_MSI,
+ 	.power_up = mtk_pcie_power_up,
+ 	.pre_init = mtk_pcie_mt6990_pcie0_pre_init,
+ };
