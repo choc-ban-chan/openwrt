@@ -330,7 +330,10 @@
 	pinctrl-0 = <&mmc_uhs>;
 	pinctrl-1 = <&mmc_uhs>;
 	bus-width = <8>;
-	max-frequency = <26000000>;
+	max-frequency = <200000000>;
+	cap-mmc-highspeed;
+	mmc-hs400-1_8v;
+	hs400-ds-delay = <0x12814>;
 	vmmc-supply = <&emmc_vcc>;
 	vqmmc-supply = <&emmc_vccq>;
 	no-sd;
